@@ -11,10 +11,14 @@ namespace Application.Services;
 
 public static partial class PaperSetQuestionDocumentParser
 {
-    public static Result<IReadOnlyList<CreateQuestionInput>> Parse(MaterialFileUpload file)
+    /// <summary>
+    /// Parses a .docx question paper and also returns the shared context written before the first
+    /// question (the scenario the questions refer to).
+    /// </summary>
+    public static Result<ParsedQuestionDocument> ParseDocument(MaterialFileUpload file)
     {
         if (!string.Equals(Path.GetExtension(file.FileName), ".docx", StringComparison.OrdinalIgnoreCase))
-            return Result<IReadOnlyList<CreateQuestionInput>>.Failure("The question file must be a .docx Word document.", "INVALID_QUESTION_DOCUMENT");
+            return Result<ParsedQuestionDocument>.Failure("The question file must be a .docx Word document.", "INVALID_QUESTION_DOCUMENT");
 
         try
         {
@@ -25,45 +29,13 @@ public static partial class PaperSetQuestionDocumentParser
                 .Where(text => text.Length > 0)
                 .ToList() ?? [];
 
-            var questions = new List<CreateQuestionInput>();
-            QuestionBlock? current = null;
-
-            foreach (var paragraph in paragraphs)
-            {
-                var match = QuestionHeaderRegex().Match(paragraph);
-                if (match.Success)
-                {
-                    AddQuestion(questions, current);
-                    var qNumStr = match.Groups["number"].Value;
-                    int.TryParse(qNumStr, out var qNum);
-                    var rawPoint = match.Groups["point"].Value;
-                    var subtitle = match.Groups["content"].Value.Trim();
-                    var title = string.IsNullOrWhiteSpace(subtitle)
-                        ? $"Question {qNumStr}"
-                        : $"Question {qNumStr}: {subtitle}";
-
-                    current = new QuestionBlock(
-                        qNum,
-                        title,
-                        ParsePoint(rawPoint),
-                        subtitle);
-                    continue;
-                }
-
-                if (current is not null)
-                {
-                    current.Content.AppendLine(paragraph);
-                }
-            }
-
-            AddQuestion(questions, current);
-            return questions.Count == 0
-                ? Result<IReadOnlyList<CreateQuestionInput>>.Failure("The question document does not contain any headings such as 'Question 1' or 'Câu 1'.", "NO_QUESTIONS_FOUND")
-                : Result<IReadOnlyList<CreateQuestionInput>>.Success(questions);
+            return BuildDocument(
+                paragraphs,
+                "The question document does not contain any headings such as 'Question 1' or 'C\u00e2u 1'.");
         }
         catch (Exception ex) when (ex is OpenXmlPackageException or InvalidDataException)
         {
-            return Result<IReadOnlyList<CreateQuestionInput>>.Failure("The question document is not a valid .docx file.", "INVALID_QUESTION_DOCUMENT");
+            return Result<ParsedQuestionDocument>.Failure("The question document is not a valid .docx file.", "INVALID_QUESTION_DOCUMENT");
         }
         finally
         {
@@ -71,7 +43,16 @@ public static partial class PaperSetQuestionDocumentParser
         }
     }
 
-    public static Result<IReadOnlyList<CreateQuestionInput>> ParseOcr(MaterialFileUpload file)
+    public static Result<IReadOnlyList<CreateQuestionInput>> Parse(MaterialFileUpload file)
+    {
+        var result = ParseDocument(file);
+        return result.IsSuccess
+            ? Result<IReadOnlyList<CreateQuestionInput>>.Success(result.Data!.Questions)
+            : Result<IReadOnlyList<CreateQuestionInput>>.Failure(result.Error!, result.ErrorCode);
+    }
+
+    /// <summary>OCR variant of <see cref="ParseDocument"/> for scanned or image question papers.</summary>
+    public static Result<ParsedQuestionDocument> ParseOcrDocument(MaterialFileUpload file)
     {
         try
         {
@@ -82,11 +63,11 @@ public static partial class PaperSetQuestionDocumentParser
             using var input = new OcrInput();
             input.LoadImage(memory.ToArray());
             var result = ocr.Read(input);
-            return ParseText(result.Text);
+            return ParseTextDocument(result.Text);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
         {
-            return Result<IReadOnlyList<CreateQuestionInput>>.Failure("The question file could not be processed with OCR.", "OCR_FAILED");
+            return Result<ParsedQuestionDocument>.Failure("The question file could not be processed with OCR.", "OCR_FAILED");
         }
         finally
         {
@@ -94,32 +75,95 @@ public static partial class PaperSetQuestionDocumentParser
         }
     }
 
+    public static Result<IReadOnlyList<CreateQuestionInput>> ParseOcr(MaterialFileUpload file)
+    {
+        var result = ParseOcrDocument(file);
+        return result.IsSuccess
+            ? Result<IReadOnlyList<CreateQuestionInput>>.Success(result.Data!.Questions)
+            : Result<IReadOnlyList<CreateQuestionInput>>.Failure(result.Error!, result.ErrorCode);
+    }
+
     public static Result<IReadOnlyList<CreateQuestionInput>> ParseText(string text)
     {
+        var result = ParseTextDocument(text);
+        return result.IsSuccess
+            ? Result<IReadOnlyList<CreateQuestionInput>>.Success(result.Data!.Questions)
+            : Result<IReadOnlyList<CreateQuestionInput>>.Failure(result.Error!, result.ErrorCode);
+    }
+
+    public static Result<ParsedQuestionDocument> ParseTextDocument(string text)
+    {
+        var paragraphs = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => value.Trim())
+            .Where(value => value.Length > 0)
+            .ToList();
+
+        return BuildDocument(paragraphs, "The OCR text does not contain headings such as 'Question 1'.");
+    }
+
+    private static Result<ParsedQuestionDocument> BuildDocument(
+        IReadOnlyList<string> paragraphs, string emptyError)
+    {
         var questions = new List<CreateQuestionInput>();
+        var contextLines = new List<string>();
         QuestionBlock? current = null;
-        foreach (var paragraph in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(value => value.Trim()).Where(value => value.Length > 0))
+        var beforeFirstQuestion = true;
+
+        foreach (var paragraph in paragraphs)
         {
             var match = QuestionHeaderRegex().Match(paragraph);
             if (match.Success)
             {
                 AddQuestion(questions, current);
+                beforeFirstQuestion = false;
+
                 var qNumStr = match.Groups["number"].Value;
                 int.TryParse(qNumStr, out var qNum);
+                var rawPoint = match.Groups["point"].Value;
                 var subtitle = match.Groups["content"].Value.Trim();
-                var title = string.IsNullOrWhiteSpace(subtitle) ? $"Question {qNumStr}" : $"Question {qNumStr}: {subtitle}";
-                current = new QuestionBlock(qNum, title, ParsePoint(match.Groups["point"].Value), subtitle);
+                var title = string.IsNullOrWhiteSpace(subtitle)
+                    ? $"Question {qNumStr}"
+                    : $"Question {qNumStr}: {subtitle}";
+
+                current = new QuestionBlock(
+                    qNum,
+                    title,
+                    ParsePoint(rawPoint),
+                    subtitle);
                 continue;
             }
 
-            if (current is not null) current.Content.AppendLine(paragraph);
+            if (beforeFirstQuestion)
+            {
+                // Everything before the first question belongs to the paper set description, not
+                // to a single question, so it is collected separately.
+                if (!IsPageMarker(paragraph))
+                    contextLines.Add(paragraph);
+                continue;
+            }
+
+            if (current is not null)
+            {
+                current.Content.AppendLine(paragraph);
+            }
         }
 
         AddQuestion(questions, current);
-        return questions.Count == 0
-            ? Result<IReadOnlyList<CreateQuestionInput>>.Failure("The OCR text does not contain headings such as 'Question 1'.", "NO_QUESTIONS_FOUND")
-            : Result<IReadOnlyList<CreateQuestionInput>>.Success(questions);
+        if (questions.Count == 0)
+            return Result<ParsedQuestionDocument>.Failure(emptyError, "NO_QUESTIONS_FOUND");
+
+        var context = string.Join('\n', contextLines).Trim();
+        return Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument
+        {
+            Questions = questions,
+            Context = context.Length == 0 ? null : context
+        });
     }
+
+    // Page footers such as "Page 1 | 1" are not part of the scenario text.
+    private static bool IsPageMarker(string paragraph) =>
+        Regex.IsMatch(paragraph, @"^(?:page|trang)\s*\d+", RegexOptions.IgnoreCase) ||
+        Regex.IsMatch(paragraph, @"^\d+\s*/\s*\d+$");
 
     private static void AddQuestion(List<CreateQuestionInput> questions, QuestionBlock? question)
     {
@@ -139,12 +183,12 @@ public static partial class PaperSetQuestionDocumentParser
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var lower = text.ToLowerInvariant();
-        if (lower.Contains("context diagram") || lower.Contains("ngữ cảnh")) return "Context Diagram";
+        if (lower.Contains("context diagram") || lower.Contains("ng\u1eef c\u1ea3nh")) return "Context Diagram";
         if (lower.Contains("use case") || lower.Contains("usecase")) return "Use Case Diagram";
-        if (lower.Contains("erd") || lower.Contains("entity-relationship") || lower.Contains("thực thể liên kết")) return "ERD";
-        if (lower.Contains("swimlane") || lower.Contains("phân làn") || lower.Contains("activity")) return "Swimlane Diagram";
+        if (lower.Contains("erd") || lower.Contains("entity-relationship") || lower.Contains("th\u1ef1c th\u1ec3 li\u00ean k\u1ebft")) return "ERD";
+        if (lower.Contains("swimlane") || lower.Contains("ph\u00e2n l\u00e0n") || lower.Contains("activity")) return "Swimlane Diagram";
         if (lower.Contains("dfd") || lower.Contains("data flow")) return "DFD";
-        if (lower.Contains("dialog map") || lower.Contains("hội thoại")) return "Dialog Map";
+        if (lower.Contains("dialog map") || lower.Contains("h\u1ed9i tho\u1ea1i")) return "Dialog Map";
         return null;
     }
 
@@ -155,7 +199,7 @@ public static partial class PaperSetQuestionDocumentParser
         return decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var point) ? point : 0;
     }
 
-    [GeneratedRegex(@"^(?:Question|Câu)\s+(?<number>\d+)\s*(?:\((?<point>[\d.,]+)\s*(?:points?|pts?|điểm|đ)\))?\s*[:\-–—]?\s*(?<content>.*)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:Question|C\u00e2u)\s+(?<number>\d+)\s*(?:\((?<point>[\d.,]+)\s*(?:points?|pts?|\u0111i\u1ec3m|\u0111)\))?\s*[:\-\u2013\u2014]?\s*(?<content>.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex QuestionHeaderRegex();
 
     private sealed class QuestionBlock(int number, string title, decimal point, string initialContent)

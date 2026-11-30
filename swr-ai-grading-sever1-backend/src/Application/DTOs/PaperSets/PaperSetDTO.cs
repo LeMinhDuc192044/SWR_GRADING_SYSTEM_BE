@@ -121,6 +121,17 @@ public sealed class CreateQuestionRequest
     public decimal Point { get; set; }
 }
 
+/// <summary>
+/// A parsed question paper: the questions plus the shared context written before the first
+/// question (the scenario the questions refer to). Used as the paper set description when the
+/// caller does not provide one.
+/// </summary>
+public sealed class ParsedQuestionDocument
+{
+    public IReadOnlyList<CreateQuestionInput> Questions { get; init; } = [];
+    public string? Context { get; init; }
+}
+
 public sealed class CreateQuestionInput
 {
     public required string Title { get; init; }
