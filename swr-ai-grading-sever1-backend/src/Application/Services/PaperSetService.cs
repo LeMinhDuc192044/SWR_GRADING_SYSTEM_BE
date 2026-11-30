@@ -491,13 +491,18 @@ public sealed class PaperSetService : IPaperSetService
     }
 
     /// <summary>
-    /// A question is attached to a diagram when its detected diagram type, or failing that the
-    /// diagram name mentioned in its title/content, matches one of the existing diagrams.
+    /// A question is attached to a diagram when its title/content mentions the diagram's name —
+    /// compared without the generic word "diagram", so "Use Case Diagram" is found through
+    /// "use case" — or, failing that, through its detected diagram type.
     /// </summary>
     private static Guid? MatchDiagramId(
         string? detectedType, string? title, string? content, IReadOnlyList<Diagram> diagrams)
     {
         if (diagrams.Count == 0) return null;
+
+        var named = DiagramNameMatcher.Match(title, content, diagrams);
+        if (named.HasValue)
+            return named;
 
         if (!string.IsNullOrWhiteSpace(detectedType))
         {
@@ -512,7 +517,7 @@ public sealed class PaperSetService : IPaperSetService
                 return match.DiagramId;
         }
 
-        return DiagramNameMatcher.Match(title, content, diagrams);
+        return null;
     }
 
     private static string NormalizeQuestionKey(string raw)
