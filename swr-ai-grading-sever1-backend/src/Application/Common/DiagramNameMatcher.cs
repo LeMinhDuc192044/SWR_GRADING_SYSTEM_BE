@@ -53,6 +53,21 @@ public static class DiagramNameMatcher
         return bestId;
     }
 
+    /// <summary>
+    /// The diagram name without the words that only say "this is a diagram": "Use Case Diagram"
+    /// becomes "use case", "Sơ đồ ERD" becomes "erd". This is the part that must appear in the
+    /// question's title or content for the question to be connected to that diagram.
+    /// </summary>
+    public static string CoreName(string? name)
+    {
+        var full = Normalize(name);
+        if (string.IsNullOrWhiteSpace(full))
+            return string.Empty;
+
+        return string.Join(' ', full.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(word => !GenericWords.Contains(word, StringComparer.Ordinal)));
+    }
+
     private static IEnumerable<string> BuildKeywords(string? name)
     {
         var full = Normalize(name);
@@ -61,8 +76,7 @@ public static class DiagramNameMatcher
 
         yield return full;
 
-        var stripped = string.Join(' ', full.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .Where(word => !GenericWords.Contains(word, StringComparer.Ordinal)));
+        var stripped = CoreName(name);
 
         if (stripped.Length >= 3 && !string.Equals(stripped, full, StringComparison.Ordinal))
             yield return stripped;

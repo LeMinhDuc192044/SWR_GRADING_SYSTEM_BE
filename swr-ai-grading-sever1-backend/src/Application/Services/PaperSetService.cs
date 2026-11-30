@@ -168,14 +168,16 @@ public sealed class PaperSetService : IPaperSetService
         if (!fileValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(fileValidation.Error!, fileValidation.ErrorCode);
         var questionResult = ParseQuestionDocument(questions, files);
         if (!questionResult.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(questionResult.Error!, questionResult.ErrorCode);
-        var questionValidation = ValidateQuestions(questionResult.Data!);
+        var questionValidation = ValidateQuestions(questionResult.Data!.Questions);
         if (!questionValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(questionValidation.Error!, questionValidation.ErrorCode);
         var normalizedExaminationId = NormalizeOptionalId(examinationId);
         var examinationValidation = await ValidateExaminationAsync(normalizedExaminationId, ct);
         if (!examinationValidation.IsSuccess)
             return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
 
-        var materialResult = await CreateMaterialAsync(description, normalizedExaminationId, questionResult.Data!, files, createdById, ct);
+        var materialResult = await CreateMaterialAsync(
+            ResolveDescription(description, questionResult.Data.Context),
+            normalizedExaminationId, questionResult.Data.Questions, files, createdById, ct);
         if (!materialResult.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(materialResult.Error!, materialResult.ErrorCode);
         var (material, uploadedPaths) = materialResult.Data!;
         try
@@ -205,12 +207,12 @@ public sealed class PaperSetService : IPaperSetService
         var fileValidation = ValidateFiles(materials.SelectMany(material => material.Files));
         if (!fileValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(fileValidation.Error!, fileValidation.ErrorCode);
 
-        var parsedMaterials = new List<(CreatePaperSetInput Input, IReadOnlyList<CreateQuestionInput> Questions, Guid? NormalizedExamId)>();
+        var parsedMaterials = new List<(CreatePaperSetInput Input, ParsedQuestionDocument Parsed, Guid? NormalizedExamId)>();
         foreach (var material in materials)
         {
             var questionResult = ParseQuestionDocument(material.Questions, material.Files);
             if (!questionResult.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(questionResult.Error!, questionResult.ErrorCode);
-            var batchValidation = ValidateQuestions(questionResult.Data!);
+            var batchValidation = ValidateQuestions(questionResult.Data!.Questions);
             if (!batchValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(batchValidation.Error!, batchValidation.ErrorCode);
 
             var normalizedExaminationId = NormalizeOptionalId(material.ExaminationId);
@@ -218,7 +220,7 @@ public sealed class PaperSetService : IPaperSetService
             if (!examinationValidation.IsSuccess)
                 return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
 
-            parsedMaterials.Add((material, questionResult.Data!, normalizedExaminationId));
+            parsedMaterials.Add((material, questionResult.Data, normalizedExaminationId));
         }
 
         var created = new List<PaperSet>();
@@ -234,9 +236,11 @@ public sealed class PaperSetService : IPaperSetService
 
         try
         {
-            foreach (var (input, questions, examId) in parsedMaterials)
+            foreach (var (input, parsed, examId) in parsedMaterials)
             {
-                var materialResult = await CreateMaterialAsync(input.Description, examId, questions, input.Files, createdById, ct);
+                var materialResult = await CreateMaterialAsync(
+                    ResolveDescription(input.Description, parsed.Context),
+                    examId, parsed.Questions, input.Files, createdById, ct);
                 if (!materialResult.IsSuccess)
                 {
                     await CleanupUploadedPathsAsync();
@@ -261,7 +265,7 @@ public sealed class PaperSetService : IPaperSetService
             await Task.WhenAll(created.Select(ToMetadataAsync)));
     }
 
-    private static Result<IReadOnlyList<CreateQuestionInput>> ParseQuestionDocument(
+    private static Result<ParsedQuestionDocument> ParseQuestionDocument(
         IReadOnlyList<CreateQuestionInput> questions,
         IReadOnlyList<MaterialFileUpload> files)
     {
@@ -269,15 +273,25 @@ public sealed class PaperSetService : IPaperSetService
                 !string.IsNullOrWhiteSpace(question.Title) ||
                 !string.IsNullOrWhiteSpace(question.Content) ||
                 question.Point != 0))
-            return Result<IReadOnlyList<CreateQuestionInput>>.Success(questions);
+            return Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument { Questions = questions });
 
         var questionFile = files.FirstOrDefault(file => file.FileType == PaperSetFileType.Question);
         return questionFile is null
-            ? Result<IReadOnlyList<CreateQuestionInput>>.Success(questions)
+            ? Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument { Questions = questions })
             : string.Equals(Path.GetExtension(questionFile.FileName), ".docx", StringComparison.OrdinalIgnoreCase)
-                ? PaperSetQuestionDocumentParser.Parse(questionFile)
-                : PaperSetQuestionDocumentParser.ParseOcr(questionFile);
+                ? PaperSetQuestionDocumentParser.ParseDocument(questionFile)
+                : PaperSetQuestionDocumentParser.ParseOcrDocument(questionFile);
     }
+
+    /// <summary>
+    /// A paper set description holds the shared context of its questions. When the caller sends no
+    /// description, the context written before the first question in the uploaded paper is used;
+    /// when the paper has no such context either, the description stays empty.
+    /// </summary>
+    private static string ResolveDescription(string? description, string? extractedContext) =>
+        !string.IsNullOrWhiteSpace(description)
+            ? description.Trim()
+            : (extractedContext ?? string.Empty).Trim();
 
     private async Task<Result<(PaperSet Material, List<string> UploadedPaths)>> CreateMaterialAsync(
         string description,
@@ -477,13 +491,18 @@ public sealed class PaperSetService : IPaperSetService
     }
 
     /// <summary>
-    /// A question is attached to a diagram when its detected diagram type, or failing that the
-    /// diagram name mentioned in its title/content, matches one of the existing diagrams.
+    /// A question is attached to a diagram when its title/content mentions the diagram's name —
+    /// compared without the generic word "diagram", so "Use Case Diagram" is found through
+    /// "use case" — or, failing that, through its detected diagram type.
     /// </summary>
     private static Guid? MatchDiagramId(
         string? detectedType, string? title, string? content, IReadOnlyList<Diagram> diagrams)
     {
         if (diagrams.Count == 0) return null;
+
+        var named = DiagramNameMatcher.Match(title, content, diagrams);
+        if (named.HasValue)
+            return named;
 
         if (!string.IsNullOrWhiteSpace(detectedType))
         {
@@ -498,7 +517,7 @@ public sealed class PaperSetService : IPaperSetService
                 return match.DiagramId;
         }
 
-        return DiagramNameMatcher.Match(title, content, diagrams);
+        return null;
     }
 
     private static string NormalizeQuestionKey(string raw)
