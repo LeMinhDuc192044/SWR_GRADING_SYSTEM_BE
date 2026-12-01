@@ -12,7 +12,7 @@ namespace Application.UnitTests;
 public class SemesterPurgeTests
 {
     [Fact]
-    public async Task PurgeAsync_DeletesSemesterAndEverythingCreatedUnderIt()
+    public async Task PurgeAsync_DeletesSemesterPaperSetsAndEverythingCreatedUnderIt()
     {
         var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
 
@@ -210,7 +210,7 @@ public class SemesterPurgeTests
         Assert.True(result.IsSuccess);
         Assert.Equal(1, result.Data!.Examinations);
         Assert.Equal(1, result.Data.ExaminationSessions);
-        Assert.Equal(1, result.Data.PaperSetsReleased);
+        Assert.Equal(1, result.Data.PaperSetsDeleted);
         Assert.Equal(1, result.Data.GradingSessions);
         Assert.Equal(1, result.Data.Assignments);
         Assert.Equal(1, result.Data.Submissions);
@@ -218,17 +218,15 @@ public class SemesterPurgeTests
         Assert.Equal(1, result.Data.GradingHistories);
         Assert.Equal(1, result.Data.Applications);
         Assert.Equal(1, result.Data.StudentSemesters);
-        Assert.Equal(2, result.Data.StoredFilesDeleted);
+        Assert.Equal(3, result.Data.StoredFilesDeleted);
         Assert.Equal(0, result.Data.StoredFilesFailed);
 
-        // The semester and its paper sets survive; the paper set returns to Ready and can be reused.
-        Assert.Single(await db.Semesters.ToListAsync());
+        // The semester and everything created under it are gone, including its paper sets.
+        Assert.Empty(await db.Semesters.ToListAsync());
         Assert.Empty(await db.Examinations.ToListAsync());
         Assert.Empty(await db.ExaminationSessions.ToListAsync());
-        var remainingPaperSet = Assert.Single(await db.PaperSets.ToListAsync());
-        Assert.Null(remainingPaperSet.ExaminationId);
-        Assert.Equal(PaperSetStatus.Ready, remainingPaperSet.Status);
-        Assert.Single(await db.Questions.ToListAsync());
+        Assert.Empty(await db.PaperSets.ToListAsync());
+        Assert.Empty(await db.Questions.ToListAsync());
         Assert.Empty(await db.GradingSessions.ToListAsync());
         Assert.Empty(await db.Assignments.ToListAsync());
         Assert.Empty(await db.StudentSubmissions.ToListAsync());
@@ -239,14 +237,14 @@ public class SemesterPurgeTests
         Assert.Empty(await db.StudentSemesters.ToListAsync());
         Assert.Empty(await db.StudentExaminationSessions.ToListAsync());
 
-        // Paper set files are kept because the paper set itself is kept.
-        storage.Verify(s => s.DeleteAsync("paper-sets/PS1/EQ/questions.docx", It.IsAny<CancellationToken>()), Times.Never);
+        // The paper set files are removed with the paper set.
+        storage.Verify(s => s.DeleteAsync("paper-sets/PS1/EQ/questions.docx", It.IsAny<CancellationToken>()), Times.Once);
         storage.Verify(s => s.DeleteAsync("submissions/s1/answer.zip", It.IsAny<CancellationToken>()), Times.Once);
         storage.Verify(s => s.DeleteAsync("submissions/s1/images/diagram.png", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task PurgeAsync_ReleasesPaperSetUsedOnlyByAnExaminationSession()
+    public async Task PurgeAsync_DeletesPaperSetUsedOnlyByAnExaminationSession()
     {
         var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
 
@@ -332,15 +330,12 @@ public class SemesterPurgeTests
         var result = await service.PurgeAsync(semester.SemesterId);
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(1, result.Data!.PaperSetsReleased);
-        Assert.Single(await db.Semesters.ToListAsync());
+        Assert.Equal(1, result.Data!.PaperSetsDeleted);
+        Assert.Empty(await db.Semesters.ToListAsync());
         Assert.Empty(await db.ExaminationSessions.ToListAsync());
+        Assert.Empty(await db.PaperSets.ToListAsync());
 
-        var remainingPaperSet = Assert.Single(await db.PaperSets.ToListAsync());
-        Assert.Null(remainingPaperSet.ExaminationId);
-        Assert.Equal(PaperSetStatus.Ready, remainingPaperSet.Status);
-
-        storage.Verify(s => s.DeleteAsync("paper-sets/PS2/EQ/questions.docx", It.IsAny<CancellationToken>()), Times.Never);
+        storage.Verify(s => s.DeleteAsync("paper-sets/PS2/EQ/questions.docx", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

@@ -81,7 +81,9 @@ public class AddPaperSetFilesRequest
 
 public class CreatePaperSetRequest
 {
-    public string Description { get; set; } = string.Empty;
+    // Optional: when it is empty the shared scenario written before the first question of the
+    // uploaded paper becomes the paper set description.
+    public string? Description { get; set; }
     public Guid? ExaminationId { get; set; }
     // public int TotalQuestions { get; set; }
     public List<CreateQuestionRequest> Questions { get; set; } = new();
@@ -92,13 +94,14 @@ public class CreatePaperSetRequest
 
 public sealed class CreatePaperSetsRequest
 {
-    public string Description { get; set; } = string.Empty;
+    public string? Description { get; set; }
     public List<CreatePaperSetItemRequest> Materials { get; set; } = new();
 }
 
 public sealed class CreatePaperSetItemRequest
 {
-    public string Description { get; set; } = string.Empty;
+    // Optional: same fallback to the uploaded paper's scenario as CreatePaperSetRequest.
+    public string? Description { get; set; }
     public Guid? ExaminationId { get; set; }
     public List<CreateQuestionRequest> Questions { get; set; } = new();
     public IFormFile? Question { get; set; }

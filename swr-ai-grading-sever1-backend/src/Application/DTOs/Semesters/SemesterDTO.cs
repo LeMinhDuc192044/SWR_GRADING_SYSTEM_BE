@@ -87,8 +87,8 @@ public sealed class SemesterPurgeResultDto
     public string SemesterCode { get; set; } = string.Empty;
     public int Examinations { get; set; }
     public int ExaminationSessions { get; set; }
-    /// <summary>Paper sets detached from the removed examinations and reset to Ready.</summary>
-    public int PaperSetsReleased { get; set; }
+    /// <summary>Paper sets removed together with the semester's examinations and sessions.</summary>
+    public int PaperSetsDeleted { get; set; }
     public int GradingSessions { get; set; }
     public int Assignments { get; set; }
     public int Submissions { get; set; }

@@ -164,12 +164,12 @@ public class SemesterService : ISemesterService
 	}
 
 	/// <summary>
-	/// Removes everything created under the semester: examinations, examination sessions
-	/// and rosters, grading sessions and assignments, submissions with their parsed answers
-	/// and grading results, regrade applications and student enrolments. The semester itself
-	/// and the paper sets stay: paper sets used by the removed examinations or sessions go back to
-	/// <see cref="PaperSetStatus.Ready"/> so they can be used again, and the stored submission
-	/// files are deleted from storage afterwards.
+	/// Removes everything created under the semester: the paper sets connected to its examinations
+	/// or examination sessions (with their questions, rubrics and diagrams), examinations,
+	/// examination sessions and rosters, grading sessions and assignments, submissions with their
+	/// parsed answers and grading results, regrade applications, student enrolments, and finally
+	/// the semester itself. The stored files of the removed paper sets and submissions are deleted
+	/// from storage afterwards.
 	/// </summary>
 	public async Task<Result<SemesterPurgeResultDto>> PurgeAsync(Guid id, CancellationToken ct = default)
 	{
@@ -188,17 +188,41 @@ public class SemesterService : ISemesterService
 			.ToListAsync(ct);
 
 		// A session may point at a paper set that is not linked to its examination, so both
-		// relations are collected. Paper sets are not owned by the semester: they are kept
-		// and released instead of being removed together with the examinations.
+		// relations are collected. Every such paper set belongs to the semester being purged, so it
+		// is removed together with its questions, rubrics and diagrams.
 		var sessionPaperSetIds = await _dbContext.ExaminationSessions
 			.Where(s => s.SemesterId == id && s.PaperSetId != null)
 			.Select(s => s.PaperSetId!.Value)
 			.ToListAsync(ct);
 
-		var releasedPaperSets = await _dbContext.PaperSets
+		var paperSets = await _dbContext.PaperSets
+			.Include(p => p.GradingSessions)
 			.Where(p => sessionPaperSetIds.Contains(p.PaperSetId)
 				|| (p.ExaminationId != null && examinationIds.Contains(p.ExaminationId.Value)))
 			.ToListAsync(ct);
+		var paperSetIds = paperSets.Select(p => p.PaperSetId).ToList();
+
+		var questions = await _dbContext.Questions
+			.Where(q => paperSetIds.Contains(q.PaperSetId))
+			.ToListAsync(ct);
+		var questionIds = questions.Select(q => q.QuestionId).ToList();
+
+		var criteria = await _dbContext.QuestionCriteria
+			.Where(c => questionIds.Contains(c.QuestionId))
+			.ToListAsync(ct);
+
+		var diagramIds = questions
+			.Where(q => q.DiagramId.HasValue)
+			.Select(q => q.DiagramId!.Value)
+			.Distinct()
+			.ToList();
+		var diagrams = await _dbContext.Diagrams
+			.Where(d => diagramIds.Contains(d.DiagramId))
+			.ToListAsync(ct);
+		var diagramElements = await _dbContext.DiagramElements
+			.Where(e => diagramIds.Contains(e.DiagramId))
+			.ToListAsync(ct);
+		var elementIds = diagramElements.Select(e => e.ElementId).ToList();
 
 		var submissionIds = await _dbContext.StudentSubmissions
 			.Where(s => s.ExaminationSessionId != null && sessionIds.Contains(s.ExaminationSessionId.Value))
@@ -214,7 +238,7 @@ public class SemesterService : ISemesterService
 			.Where(h => submissionIds.Contains(h.SubmissionId))
 			.ToListAsync(ct);
 		var parsedAnswers = await _dbContext.SubmissionParsedAnswers
-			.Where(p => submissionIds.Contains(p.SubmissionId))
+			.Where(p => submissionIds.Contains(p.SubmissionId) || questionIds.Contains(p.QuestionId))
 			.ToListAsync(ct);
 
 		var historyIds = histories.Select(h => h.HistoryId).ToList();
@@ -255,10 +279,10 @@ public class SemesterService : ISemesterService
 			.Where(x => x.SemesterId == id)
 			.ToListAsync(ct);
 
-		// Collect the submission files before the rows are removed; http(s) values are external
-		// links. Paper set files are kept because their paper sets survive the purge.
-		var storagePaths = submissions
-			.Select(s => s.FileSubmissions)
+		// Collect the files before the rows are removed; http(s) values are external links.
+		var storagePaths = paperSets
+			.SelectMany(p => new[] { p.FileQuestionDocs, p.FileAnswerRubric, p.FileAnswerTemplate })
+			.Concat(submissions.Select(s => s.FileSubmissions))
 			.Concat(parsedAnswers.Select(p => p.ExtractedImageUrl))
 			.Where(path => !string.IsNullOrWhiteSpace(path)
 				&& !path!.StartsWith("http", StringComparison.OrdinalIgnoreCase))
@@ -272,7 +296,7 @@ public class SemesterService : ISemesterService
 			SemesterCode = semester.SemesterCode,
 			Examinations = examinations.Count,
 			ExaminationSessions = sessions.Count,
-			PaperSetsReleased = releasedPaperSets.Count,
+			PaperSetsDeleted = paperSets.Count,
 			GradingSessions = gradingSessions.Count,
 			Assignments = assignments.Count,
 			Submissions = submissions.Count,
@@ -284,15 +308,18 @@ public class SemesterService : ISemesterService
 
 		await using var transaction = await _dbContext.BeginTransactionAsync(ct);
 
-		var now = VietnamTime.Now;
-		foreach (var paperSet in releasedPaperSets)
-		{
-			paperSet.ExaminationId = null;
-			paperSet.Status = PaperSetStatus.Ready;
-			paperSet.UpdatedDate = now;
-		}
+		// A paper set can also be used by grading sessions outside the purge: detach those links
+		// (the foreign key is optional) so deleting the paper set cannot be blocked.
+		foreach (var paperSet in paperSets)
+			foreach (var gradingSession in paperSet.GradingSessions.ToList())
+				paperSet.GradingSessions.Remove(gradingSession);
+		foreach (var parsedAnswer in parsedAnswers)
+			if (parsedAnswer.ElementId.HasValue && elementIds.Contains(parsedAnswer.ElementId.Value))
+				parsedAnswer.ElementId = null;
+		foreach (var element in diagramElements)
+			if (element.ElementReferenceId.HasValue && elementIds.Contains(element.ElementReferenceId.Value))
+				element.ElementReferenceId = null;
 
-		// Release the paper sets while their examinations still exist so no foreign key blocks.
 		await _unitOfWork.SaveChangesAsync(ct);
 
 		// Children first so foreign keys never block the delete on a real database.
@@ -305,8 +332,14 @@ public class SemesterService : ISemesterService
 		_dbContext.GradingSessions.RemoveRange(gradingSessions);
 		_dbContext.StudentExaminationSessions.RemoveRange(roster);
 		_dbContext.ExaminationSessions.RemoveRange(sessions);
+		_dbContext.QuestionCriteria.RemoveRange(criteria);
+		_dbContext.DiagramElements.RemoveRange(diagramElements);
+		_dbContext.Diagrams.RemoveRange(diagrams);
+		_dbContext.Questions.RemoveRange(questions);
+		_dbContext.PaperSets.RemoveRange(paperSets);
 		_dbContext.Examinations.RemoveRange(examinations);
 		_dbContext.StudentSemesters.RemoveRange(enrolments);
+		_dbContext.Semesters.Remove(semester);
 
 		await _unitOfWork.SaveChangesAsync(ct);
 		if (transaction is not null)
