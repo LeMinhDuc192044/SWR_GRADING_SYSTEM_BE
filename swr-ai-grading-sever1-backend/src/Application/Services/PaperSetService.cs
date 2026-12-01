@@ -269,18 +269,42 @@ public sealed class PaperSetService : IPaperSetService
         IReadOnlyList<CreateQuestionInput> questions,
         IReadOnlyList<MaterialFileUpload> files)
     {
+        var questionFile = files.FirstOrDefault(file => file.FileType == PaperSetFileType.Question);
+
         if (questions.Any(question =>
                 !string.IsNullOrWhiteSpace(question.Title) ||
                 !string.IsNullOrWhiteSpace(question.Content) ||
                 question.Point != 0))
-            return Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument { Questions = questions });
+        {
+            // The caller already sent the parsed questions. The uploaded paper is still read so the
+            // scenario written before its first question can fill an empty description; a paper that
+            // cannot be read must not fail a request whose questions are already known.
+            return Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument
+            {
+                Questions = questions,
+                Context = TryReadContext(questionFile)
+            });
+        }
 
-        var questionFile = files.FirstOrDefault(file => file.FileType == PaperSetFileType.Question);
         return questionFile is null
             ? Result<ParsedQuestionDocument>.Success(new ParsedQuestionDocument { Questions = questions })
             : string.Equals(Path.GetExtension(questionFile.FileName), ".docx", StringComparison.OrdinalIgnoreCase)
                 ? PaperSetQuestionDocumentParser.ParseDocument(questionFile)
                 : PaperSetQuestionDocumentParser.ParseOcrDocument(questionFile);
+    }
+
+    /// <summary>
+    /// Best-effort read of the shared context written before the first question. Only a .docx paper
+    /// is read here: OCR would be slow and the caller already has the questions in that case.
+    /// </summary>
+    private static string? TryReadContext(MaterialFileUpload? questionFile)
+    {
+        if (questionFile is null ||
+            !string.Equals(Path.GetExtension(questionFile.FileName), ".docx", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var parsed = PaperSetQuestionDocumentParser.ParseDocument(questionFile);
+        return parsed.IsSuccess ? parsed.Data!.Context : null;
     }
 
     /// <summary>

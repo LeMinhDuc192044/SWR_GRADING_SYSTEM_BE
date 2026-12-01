@@ -136,7 +136,7 @@ public sealed class PaperSetsController : ControllerBase
     {
         var uploads = BuildUploads(request.Question, request.AnswerRubric, request.AnswerTemplate);
         if (!TryGetCurrentUserId(out var userId)) return Unauthorized(ApiResponse.Failure(401, "Không xác thực được danh tính người dùng.", "UNAUTHORIZED"));
-        var result = await _service.CreateAsync(request.Description, request.ExaminationId, request.Questions.Select(ToQuestionInput).ToList(), uploads, userId, ct);
+        var result = await _service.CreateAsync(request.Description ?? string.Empty, request.ExaminationId, request.Questions.Select(ToQuestionInput).ToList(), uploads, userId, ct);
 
         if (result.IsSuccess) return Ok(ApiResponse.Success(result.Data));
         if (result.ErrorCode == "LECTURER_REQUIRED") return StatusCode(403, ApiResponse.Failure(403, result.Error!, result.ErrorCode));
@@ -154,7 +154,7 @@ public sealed class PaperSetsController : ControllerBase
        var materials = request.Materials
            .Select(item => new CreatePaperSetInput
            {
-               Description = item.Description,
+               Description = item.Description ?? string.Empty,
                ExaminationId = item.ExaminationId,
                Questions = item.Questions.Select(ToQuestionInput).ToList(),
                Files = BuildUploads(item.Question, item.AnswerRubric, item.AnswerTemplate)

@@ -79,8 +79,8 @@ public class SemestersController : ControllerBase
     }
 
     // Deletes every examination, session, grading session, submission, application and
-    // enrolment created under the semester. The semester and its paper sets are kept;
-    // paper sets used by the removed examinations return to Ready.
+    // enrolment created under the semester, plus the paper sets connected to those
+    // examinations and sessions and the semester itself.
     [HttpDelete("{semesterId:guid}/purge")]
     [Authorize(Roles = "Admin,Manager")]
     public async Task<IActionResult> Purge(Guid semesterId, CancellationToken ct)
