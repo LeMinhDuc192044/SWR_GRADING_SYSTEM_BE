@@ -166,10 +166,10 @@ public class SemesterService : ISemesterService
 	/// <summary>
 	/// Removes everything created under the semester: the paper sets connected to its examinations
 	/// or examination sessions (with their questions, rubrics and diagrams), examinations,
-	/// examination sessions and rosters, grading sessions and assignments, submissions with their
-	/// parsed answers and grading results, regrade applications, student enrolments, and finally
-	/// the semester itself. The stored files of the removed paper sets and submissions are deleted
-	/// from storage afterwards.
+	/// examination sessions and rosters, grading sessions linked to those sessions or paper sets
+	/// and assignments, submissions with their parsed answers and grading results, regrade
+	/// applications, student enrolments, and finally the semester itself. The stored files of the
+	/// removed paper sets and submissions are deleted from storage afterwards.
 	/// </summary>
 	public async Task<Result<SemesterPurgeResultDto>> PurgeAsync(Guid id, CancellationToken ct = default)
 	{
@@ -241,8 +241,14 @@ public class SemesterService : ISemesterService
 			.Select(s => s.SubmissionId)
 			.ToListAsync(ct);
 
+		var paperSetGradingSessionIds = paperSets
+			.SelectMany(p => p.GradingSessions)
+			.Select(g => g.GradingSessionId)
+			.Distinct()
+			.ToList();
 		var gradingSessionIds = await _dbContext.GradingSessions
-			.Where(g => sessionIds.Contains(g.ExaminationSessionId))
+			.Where(g => sessionIds.Contains(g.ExaminationSessionId)
+				|| paperSetGradingSessionIds.Contains(g.GradingSessionId))
 			.Select(g => g.GradingSessionId)
 			.ToListAsync(ct);
 
@@ -331,8 +337,7 @@ public class SemesterService : ISemesterService
 
 		await using var transaction = await _dbContext.BeginTransactionAsync(ct);
 
-		// A paper set can also be used by grading sessions outside the purge: detach those links
-		// (the foreign key is optional) so deleting the paper set cannot be blocked.
+		// Clear the many-to-many links before deleting the paper sets and their grading sessions.
 		foreach (var paperSet in paperSets)
 			foreach (var gradingSession in paperSet.GradingSessions.ToList())
 				paperSet.GradingSessions.Remove(gradingSession);

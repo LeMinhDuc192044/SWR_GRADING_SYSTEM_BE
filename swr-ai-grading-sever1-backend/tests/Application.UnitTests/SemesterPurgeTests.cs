@@ -28,11 +28,32 @@ public class SemesterPurgeTests
             UpdatedDay = DateTime.UtcNow
         };
 
+        var otherSemester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SP25",
+            Name = "Spring 2025",
+            StartDate = new DateOnly(2025, 1, 1),
+            EndDate = new DateOnly(2025, 4, 30),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
         var examination = new Examination
         {
             ExaminationId = Guid.NewGuid(),
             SemesterId = semester.SemesterId,
             Name = "SWR Final",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherExamination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            Name = "Other examination",
             CreatedDay = DateTime.UtcNow,
             UpdatedDay = DateTime.UtcNow
         };
@@ -68,6 +89,19 @@ public class SemesterPurgeTests
             PaperSetId = paperSet.PaperSetId,
             ExaminationCode = "SWR-01",
             StartDate = new DateOnly(2024, 10, 1),
+            StartTime = new TimeOnly(8, 0),
+            Status = ExaminationSessionStatus.STARTED,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherSession = new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            ExaminationId = otherExamination.ExaminationId,
+            ExaminationCode = "OTHER-01",
+            StartDate = new DateOnly(2025, 3, 1),
             StartTime = new TimeOnly(8, 0),
             Status = ExaminationSessionStatus.STARTED,
             CreatedDay = DateTime.UtcNow,
@@ -134,6 +168,16 @@ public class SemesterPurgeTests
             UpdatedDate = new DateOnly(2024, 10, 2)
         };
 
+        var paperSetGradingSession = new GradingSession
+        {
+            GradingSessionId = Guid.NewGuid(),
+            ExaminationSessionId = otherSession.ExaminationSessionId,
+            Title = "Paper-set-linked grading",
+            CreatedDate = new DateOnly(2025, 3, 2),
+            UpdatedDate = new DateOnly(2025, 3, 2)
+        };
+        paperSet.GradingSessions.Add(paperSetGradingSession);
+
         var assignment = new Assignment
         {
             AssignmentId = Guid.NewGuid(),
@@ -155,17 +199,17 @@ public class SemesterPurgeTests
             UpdatedDay = DateTime.UtcNow
         };
 
-        db.Semesters.Add(semester);
-        db.Examinations.Add(examination);
+        db.Semesters.AddRange(semester, otherSemester);
+        db.Examinations.AddRange(examination, otherExamination);
         db.PaperSets.Add(paperSet);
         db.Questions.Add(question);
-        db.ExaminationSessions.Add(session);
+        db.ExaminationSessions.AddRange(session, otherSession);
         db.Students.Add(student);
         db.StudentSubmissions.Add(submission);
         db.SubmissionParsedAnswers.Add(parsedAnswer);
         db.SubmissionGradingHistories.Add(history);
         db.SubmissionItemDetails.Add(detail);
-        db.GradingSessions.Add(gradingSession);
+        db.GradingSessions.AddRange(gradingSession, paperSetGradingSession);
         db.Assignments.Add(assignment);
         db.Applications.Add(application);
         db.StudentSemesters.Add(new StudentSemester
@@ -211,7 +255,7 @@ public class SemesterPurgeTests
         Assert.Equal(1, result.Data!.Examinations);
         Assert.Equal(1, result.Data.ExaminationSessions);
         Assert.Equal(1, result.Data.PaperSetsDeleted);
-        Assert.Equal(1, result.Data.GradingSessions);
+        Assert.Equal(2, result.Data.GradingSessions);
         Assert.Equal(1, result.Data.Assignments);
         Assert.Equal(1, result.Data.Submissions);
         Assert.Equal(1, result.Data.ParsedAnswers);
@@ -222,9 +266,12 @@ public class SemesterPurgeTests
         Assert.Equal(0, result.Data.StoredFilesFailed);
 
         // The semester and everything created under it are gone, including its paper sets.
-        Assert.Empty(await db.Semesters.ToListAsync());
-        Assert.Empty(await db.Examinations.ToListAsync());
-        Assert.Empty(await db.ExaminationSessions.ToListAsync());
+        Assert.Single(await db.Semesters.ToListAsync());
+        Assert.Single(await db.Examinations.ToListAsync());
+        Assert.Single(await db.ExaminationSessions.ToListAsync());
+        Assert.NotNull(await db.Semesters.FindAsync(otherSemester.SemesterId));
+        Assert.NotNull(await db.Examinations.FindAsync(otherExamination.ExaminationId));
+        Assert.NotNull(await db.ExaminationSessions.FindAsync(otherSession.ExaminationSessionId));
         Assert.Empty(await db.PaperSets.ToListAsync());
         Assert.Empty(await db.Questions.ToListAsync());
         Assert.Empty(await db.GradingSessions.ToListAsync());
