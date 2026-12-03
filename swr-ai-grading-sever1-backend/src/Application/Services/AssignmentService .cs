@@ -183,10 +183,26 @@ public sealed class AssignmentService : IAssignmentService
             .Select(a => a.SubmissionId)
             .ToListAsync(ct);
 
-        var candidates = await _db.StudentSubmissions
+        // A re-grade session only takes papers whose appeal was approved; a normal grading session
+        // only takes papers that are not part of a grading session yet.
+        var candidateQuery = _db.StudentSubmissions
             .AsNoTracking()
             .Where(s => s.ExaminationSessionId == examinationSessionId
-                        && !assignedIds.Contains(s.SubmissionId))
+                        && !assignedIds.Contains(s.SubmissionId));
+
+        if (gradingSession.Type == GradingSessionType.ReGrade)
+        {
+            candidateQuery = candidateQuery.Where(s => _db.Applications.Any(application =>
+                application.SubmissionId == s.SubmissionId
+                && application.Status == ApplicationStatus.APPROVED));
+        }
+        else
+        {
+            candidateQuery = candidateQuery.Where(s =>
+                !_db.Assignments.Any(a => a.SubmissionId == s.SubmissionId));
+        }
+
+        var candidates = await candidateQuery
             .OrderBy(s => s.CreatedDate)
             .Select(s => new { s.SubmissionId, s.StudentId })
             .ToListAsync(ct);
@@ -462,6 +478,39 @@ public sealed class AssignmentService : IAssignmentService
                 "SUBMISSION_ALREADY_ASSIGNED");
         }
 
+        // A re-grade session only takes papers whose appeal was approved; a normal grading session
+        // only takes papers that are not part of a grading session yet.
+        if (gradingSession.Type == GradingSessionType.ReGrade)
+        {
+            var approvedSubmissionIds = (await _db.Applications
+                    .AsNoTracking()
+                    .Where(application => submissionIds.Contains(application.SubmissionId)
+                                          && application.Status == ApplicationStatus.APPROVED)
+                    .Select(application => application.SubmissionId)
+                    .ToListAsync(ct))
+                .ToHashSet();
+
+            if (submissionIds.Any(id => !approvedSubmissionIds.Contains(id)))
+            {
+                return Result<IReadOnlyList<AssignmentDTO>>.Failure(
+                    "Only submissions with an approved appeal can be assigned in a re-grade session.",
+                    "SUBMISSION_NOT_APPROVED");
+            }
+        }
+        else
+        {
+            var inAnyGradingSession = await _db.Assignments
+                .AsNoTracking()
+                .AnyAsync(a => submissionIds.Contains(a.SubmissionId), ct);
+
+            if (inAnyGradingSession)
+            {
+                return Result<IReadOnlyList<AssignmentDTO>>.Failure(
+                    "One or more submissions are already part of a grading session.",
+                    "SUBMISSION_ALREADY_ASSIGNED");
+            }
+        }
+
         // A monitor never grades a student they are linked to in this semester.
         var studentIds = submissions
             .Select(s => s.StudentId)
@@ -639,10 +688,26 @@ public sealed class AssignmentService : IAssignmentService
             .Select(a => a.SubmissionId)
             .ToListAsync(ct);
 
-        var candidates = await _db.StudentSubmissions
+        // A re-grade session only takes papers whose appeal was approved; a normal grading session
+        // only takes papers that are not part of a grading session yet.
+        var candidateQuery = _db.StudentSubmissions
             .AsNoTracking()
             .Where(s => s.ExaminationSessionId == examinationSessionId
-                        && !assignedIds.Contains(s.SubmissionId))
+                        && !assignedIds.Contains(s.SubmissionId));
+
+        if (gradingSession.Type == GradingSessionType.ReGrade)
+        {
+            candidateQuery = candidateQuery.Where(s => _db.Applications.Any(application =>
+                application.SubmissionId == s.SubmissionId
+                && application.Status == ApplicationStatus.APPROVED));
+        }
+        else
+        {
+            candidateQuery = candidateQuery.Where(s =>
+                !_db.Assignments.Any(a => a.SubmissionId == s.SubmissionId));
+        }
+
+        var candidates = await candidateQuery
             .OrderBy(s => s.CreatedDate)
             .Select(s => new { s.SubmissionId, s.StudentId })
             .ToListAsync(ct);

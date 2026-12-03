@@ -255,11 +255,18 @@ public sealed class ApplicationService : IApplicationService
         application.UpdatedDay = DateTime.UtcNow;
 
         // Only on the transition to APPROVED, so approving twice can't wipe a re-grade.
-        // We KEEP the existing official score visible until the regrade round is finalized.
         if (request.Status == ApplicationStatus.APPROVED && !wasApproved)
         {
             // Start of the regrade cycle; grading drafts created before this point stay out of it.
             application.ApprovedAt = application.UpdatedDay;
+
+            // The paper is reopened for a re-grade: no result is official any more, every grading
+            // history becomes a draft, and the submission goes back to the grading state.
+            foreach (var history in application.StudentSubmission.SubmissionGradingHistories)
+                history.Status = SubmissionGradingHistoryStatus.DRAFT;
+
+            application.StudentSubmission.Status = SubmissionStatus.Grading;
+            application.StudentSubmission.UpdatedDate = application.UpdatedDay;
 
             // The monitor's assignment was GRADED: reopen it so the submission can be re-graded and finalized again.
             var assignments = await _db.Assignments

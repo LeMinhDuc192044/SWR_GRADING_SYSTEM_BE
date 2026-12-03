@@ -88,6 +88,7 @@ public class AssignmentServiceTests
             GradingSessionId = Guid.NewGuid(),
             ExaminationSessionId = examSession.ExaminationSessionId,
             Title = "Cham dot 1",
+            Type = GradingSessionType.Normal_Grading,
             CreatedDate = new DateOnly(2026, 11, 2),
             UpdatedDate = new DateOnly(2026, 11, 2),
             Deadline = new DateOnly(2026, 11, 5),
@@ -98,6 +99,7 @@ public class AssignmentServiceTests
             GradingSessionId = Guid.NewGuid(),
             ExaminationSessionId = examSession.ExaminationSessionId,
             Title = "[Phúc khảo] Dot phuc khao",
+            Type = GradingSessionType.ReGrade,
             CreatedDate = new DateOnly(2026, 11, 6),
             UpdatedDate = new DateOnly(2026, 11, 6),
             Deadline = new DateOnly(2026, 11, 10),
@@ -147,6 +149,9 @@ public class AssignmentServiceTests
         db.GradingSessions.AddRange(round1, regradeSession);
         db.StudentSubmissions.AddRange(sub1, sub2);
         db.Assignments.Add(round1Assignment);
+
+        // Both papers were appealed and the appeals were approved, so they are re-grade candidates.
+        db.Applications.AddRange(CreateApprovedApplication(sub1, sv1), CreateApprovedApplication(sub2, sv2));
         await db.SaveChangesAsync();
 
         return (round1.GradingSessionId, regradeSession.GradingSessionId, monitor1.Id, monitor2.Id, monitor3.Id, sub1.SubmissionId, sub2.SubmissionId);
@@ -165,6 +170,18 @@ public class AssignmentServiceTests
         IsDeleted = false,
         CreatedDay = DateTime.UtcNow,
         UpdatedDay = DateTime.UtcNow
+    };
+
+    private static Domain.Entities.Application CreateApprovedApplication(StudentSubmission submission, Student student) => new()
+    {
+        Id = Guid.NewGuid(),
+        SubmissionId = submission.SubmissionId,
+        StudentId = student.Id,
+        reason = "Phúc khảo điểm",
+        Status = ApplicationStatus.APPROVED,
+        ApprovedAt = DateTime.UtcNow.AddHours(-1),
+        CreatedDay = DateTime.UtcNow.AddDays(-2),
+        UpdatedDay = DateTime.UtcNow.AddHours(-1)
     };
 
     private static Student CreateStudent(string code, string name) => new()
@@ -288,6 +305,46 @@ public class AssignmentServiceTests
         Assert.True(validReassign.IsSuccess);
         Assert.Equal(monitor3Id, validReassign.Data!.StaffId);
     }
+    [Fact]
+    public async Task CreateAsync_RegradeSession_SkipsSubmissionsWithoutApprovedAppeal()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (_, regradeSessionId, _, monitor2Id, _, sub1Id, sub2Id) = await SeedScenarioAsync(db);
+
+        // Sub 2's appeal is still pending, so only Sub 1 may be graded in the re-grade round.
+        var pending = await db.Applications.SingleAsync(a => a.SubmissionId == sub2Id);
+        pending.Status = ApplicationStatus.PENDING;
+        await db.SaveChangesAsync();
+
+        var result = await CreateService(db).CreateAsync(regradeSessionId, new CreateAssignmentRequest
+        {
+            Monitors = [monitor2Id],
+            SubmissionPerMonitor = 2
+        });
+
+        Assert.True(result.IsSuccess);
+        var assignment = Assert.Single(result.Data!);
+        Assert.Equal(sub1Id, assignment.SubmissionId);
+    }
+
+    [Fact]
+    public async Task CreateAsync_NormalSession_SkipsSubmissionsAlreadyInAGradingSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (round1SessionId, _, _, monitor2Id, _, sub1Id, sub2Id) = await SeedScenarioAsync(db);
+
+        // Sub 1 already belongs to round 1, so a normal grading session only takes Sub 2.
+        var result = await CreateService(db).CreateAsync(round1SessionId, new CreateAssignmentRequest
+        {
+            Monitors = [monitor2Id],
+            SubmissionPerMonitor = 2
+        });
+
+        Assert.True(result.IsSuccess);
+        var assignment = Assert.Single(result.Data!);
+        Assert.Equal(sub2Id, assignment.SubmissionId);
+    }
+
     private static AssignmentService CreateService(TestDbContext db) => new(
         db,
         new TestDbUnitOfWork(db),
@@ -547,8 +604,7 @@ public class AssignmentServiceTests
         for (var i = 0; i < studentCodes.Length; i++)
         {
             var student = CreateStudent(studentCodes[i], $"Extra Student {i}");
-            db.Students.Add(student);
-            db.StudentSubmissions.Add(new StudentSubmission
+            var submission = new StudentSubmission
             {
                 SubmissionId = Guid.NewGuid(),
                 FileSubmissions = $"extra{i}.docx",
@@ -558,7 +614,12 @@ public class AssignmentServiceTests
                 Status = SubmissionStatus.Submitted,
                 CreatedDate = DateTime.UtcNow.AddMinutes(i),
                 UpdatedDate = DateTime.UtcNow.AddMinutes(i)
-            });
+            };
+
+            db.Students.Add(student);
+            db.StudentSubmissions.Add(submission);
+            // Extra papers are seeded as approved appeals so they are re-grade candidates.
+            db.Applications.Add(CreateApprovedApplication(submission, student));
         }
 
         await db.SaveChangesAsync();
