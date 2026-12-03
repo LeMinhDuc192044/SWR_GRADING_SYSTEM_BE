@@ -545,7 +545,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         }
     }
 
-    // ---------------------------------------------------------------- update status (ONLY OFFICIAL)
+    // ---------------------------------------------------------------- update status (OFFICIAL / DRAFT)
     public async Task<Result<GradingHistoryDTO>> UpdateStatusAsync(
         Guid historyId, UpdateGradingStatusRequest request,
         Guid currentUserId, CancellationToken ct = default)
@@ -553,18 +553,66 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         if (!Enum.IsDefined(request.Status))
             return Fail("Invalid grading status.", "INVALID_GRADING_STATUS");
 
-        if (request.Status != SubmissionGradingHistoryStatus.OFFICIAL)
-            return Fail("Only the OFFICIAL status can be set through this endpoint.", "INVALID_GRADING_STATUS");
-
         // Only the history id is needed: the submission it belongs to comes from it.
         var history = await _db.SubmissionGradingHistories
-            .AsNoTracking()
             .FirstOrDefaultAsync(h => h.HistoryId == historyId, ct);
 
         if (history is null)
             return Fail("Grading result not found.", "GRADING_HISTORY_NOT_FOUND");
 
-        return await FinalizeAsync(history.SubmissionId, historyId, currentUserId, ct);
+        if (request.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+        {
+            // A submission has a single official grade: asking to set another one is rejected.
+            if (history.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+                return Fail("This grading result is already official.", "ALREADY_FINALIZED");
+
+            var hasOfficial = await _db.SubmissionGradingHistories.AsNoTracking()
+                .AnyAsync(h => h.SubmissionId == history.SubmissionId
+                               && h.HistoryId != historyId
+                               && h.Status == SubmissionGradingHistoryStatus.OFFICIAL, ct);
+            if (hasOfficial)
+                return Fail("This submission already has an official grading result.", "ALREADY_FINALIZED");
+
+            return await FinalizeAsync(history.SubmissionId, historyId, currentUserId, ct);
+        }
+
+        // DRAFT removes the official grade of this result.
+        return await DemoteAsync(history, currentUserId, ct);
+    }
+
+    // ---------------------------------------------------------------- official -> DRAFT
+    private async Task<Result<GradingHistoryDTO>> DemoteAsync(
+        SubmissionGradingHistory history, Guid currentUserId, CancellationToken ct)
+    {
+        var access = await GetAssignmentAsync(history.SubmissionId, currentUserId, ct);
+        if (!access.IsSuccess) return Fail(access.Error, access.ErrorCode);
+
+        // Already a draft: nothing to remove.
+        if (history.Status != SubmissionGradingHistoryStatus.OFFICIAL)
+            return await ReloadAsync(history.HistoryId, ct);
+
+        history.Status = SubmissionGradingHistoryStatus.DRAFT;
+
+        var stillOfficial = await _db.SubmissionGradingHistories
+            .AnyAsync(h => h.SubmissionId == history.SubmissionId
+                           && h.HistoryId != history.HistoryId
+                           && h.Status == SubmissionGradingHistoryStatus.OFFICIAL, ct);
+
+        // The submission only leaves the final state when no official result is left.
+        if (!stillOfficial)
+        {
+            var assignment = access.Data!;
+            if (assignment.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED)
+            {
+                assignment.Status = AssignmentStatus.IN_PROGRESS;
+                assignment.UpdatedDate = VietnamTime.Now;
+            }
+
+            await SyncSubmissionStatusAsync(history.SubmissionId, ct);
+        }
+
+        await _unitOfWork.SaveChangesAsync(ct);
+        return await ReloadAsync(history.HistoryId, ct);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -611,6 +659,32 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .FirstOrDefaultAsync(s => s.SubmissionId == submissionId, ct);
 
         if (submission is null || submission.Status >= status)
+            return;
+
+        submission.Status = status;
+        submission.UpdatedDate = VietnamTime.Now;
+    }
+
+    // Recomputes the submission status from its grading results: a lecturer result marks the
+    // submission as lecturer reviewed, an AI result as AI graded (same progression for AI and lecturer).
+    private async Task SyncSubmissionStatusAsync(Guid submissionId, CancellationToken ct)
+    {
+        var submission = await _db.StudentSubmissions
+            .FirstOrDefaultAsync(s => s.SubmissionId == submissionId, ct);
+        if (submission is null)
+            return;
+
+        var histories = await _db.SubmissionGradingHistories.AsNoTracking()
+            .Where(h => h.SubmissionId == submissionId)
+            .ToListAsync(ct);
+
+        var status = SubmissionStatus.Submitted;
+        if (histories.Count > 0)
+            status = SubmissionStatus.AI_Graded;
+        if (histories.Any(h => h.EvaluationType == EvaluationType.Lecturer))
+            status = SubmissionStatus.Lecturer_Reviewed;
+
+        if (submission.Status == status)
             return;
 
         submission.Status = status;

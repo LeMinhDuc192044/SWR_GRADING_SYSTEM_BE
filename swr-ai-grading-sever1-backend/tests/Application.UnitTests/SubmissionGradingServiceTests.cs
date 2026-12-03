@@ -445,4 +445,90 @@ public class SubmissionGradingServiceTests
         Assert.Equal(priorDetail.Score, stored.Score);
         Assert.Equal(priorDetail.Comment, stored.Comment);
     }
+
+    [Fact]
+    public async Task UpdateStatusAsync_OfficialOnAnAlreadyOfficialResult_ReturnsError()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, monitor1Id, _, _, _, round1OfficialHistoryId) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        // The submission was closed by the official grade.
+        var submission = await db.StudentSubmissions.SingleAsync(s => s.SubmissionId == subId);
+        submission.Status = SubmissionStatus.Final;
+        await db.SaveChangesAsync();
+
+        var result = await service.UpdateStatusAsync(round1OfficialHistoryId,
+            new UpdateGradingStatusRequest { Status = SubmissionGradingHistoryStatus.OFFICIAL }, monitor1Id);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("ALREADY_FINALIZED", result.ErrorCode);
+
+        // Nothing changed: the result is still the official grade and the submission stays final.
+        var storedHistory = await db.SubmissionGradingHistories.AsNoTracking()
+            .SingleAsync(h => h.HistoryId == round1OfficialHistoryId);
+        Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, storedHistory.Status);
+        Assert.Equal(AssignmentStatus.GRADED,
+            (await db.Assignments.AsNoTracking().SingleAsync(a => a.SubmissionId == subId && a.StaffId == monitor1Id)).Status);
+        Assert.Equal(SubmissionStatus.Final,
+            (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == subId)).Status);
+    }
+
+    [Fact]
+    public async Task UpdateStatusAsync_DraftRemovesTheOfficialGradeAndRestoresStatuses()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, monitor1Id, _, _, _, round1OfficialHistoryId) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        var submission = await db.StudentSubmissions.SingleAsync(s => s.SubmissionId == subId);
+        submission.Status = SubmissionStatus.Final;
+        await db.SaveChangesAsync();
+
+        var result = await service.UpdateStatusAsync(round1OfficialHistoryId,
+            new UpdateGradingStatusRequest { Status = SubmissionGradingHistoryStatus.DRAFT }, monitor1Id);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(SubmissionGradingHistoryStatus.DRAFT, result.Data!.Status);
+
+        // No official grade is left, so the assignment can be graded again and the submission is no
+        // longer final (the lecturer results keep it at lecturer reviewed).
+        Assert.Equal(AssignmentStatus.IN_PROGRESS,
+            (await db.Assignments.AsNoTracking().SingleAsync(a => a.SubmissionId == subId && a.StaffId == monitor1Id)).Status);
+        Assert.Equal(SubmissionStatus.Lecturer_Reviewed,
+            (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == subId)).Status);
+    }
+
+    [Fact]
+    public async Task UpdateStatusAsync_OfficialWhenAnotherResultIsOfficial_ReturnsError()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, _, monitor2Id, pa1Id, pa2Id, round1OfficialHistoryId) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        var draft = await service.ReviewAsync(subId, new ReviewGradingRequest
+        {
+            Items =
+            [
+                new ReviewItemRequest { ParsedAnswerId = pa1Id, Score = 4m },
+                new ReviewItemRequest { ParsedAnswerId = pa2Id, Score = 4m }
+            ]
+        }, monitor2Id);
+        Assert.True(draft.IsSuccess);
+
+        var result = await service.UpdateStatusAsync(draft.Data!.HistoryId,
+            new UpdateGradingStatusRequest { Status = SubmissionGradingHistoryStatus.OFFICIAL }, monitor2Id);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("ALREADY_FINALIZED", result.ErrorCode);
+
+        // The existing official grade is untouched and the draft stays a draft.
+        var officials = await db.SubmissionGradingHistories.AsNoTracking()
+            .Where(h => h.SubmissionId == subId && h.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+            .ToListAsync();
+        Assert.Single(officials);
+        Assert.Equal(round1OfficialHistoryId, officials[0].HistoryId);
+        Assert.Equal(SubmissionGradingHistoryStatus.DRAFT,
+            (await db.SubmissionGradingHistories.AsNoTracking().SingleAsync(h => h.HistoryId == draft.Data.HistoryId)).Status);
+    }
 }
