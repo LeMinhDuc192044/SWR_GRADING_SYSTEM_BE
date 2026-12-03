@@ -45,7 +45,9 @@ public sealed class LecturerGradingItemRequest
 }
 
 /// <summary>
-/// Updates the status of a grading result. Only OFFICIAL is accepted here.
+/// Updates the status of a grading result. OFFICIAL makes this result the official grade and is
+/// rejected (ALREADY_FINALIZED) when the submission already has an official result; DRAFT removes
+/// the official grade from this result.
 /// </summary>
 public sealed class UpdateGradingStatusRequest
 {

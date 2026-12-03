@@ -317,7 +317,7 @@ public class ApplicationServiceTests
     }
 
     [Fact]
-    public async Task UpdateStatusAsync_ApprovalKeepsOfficialScoreVisible()
+    public async Task UpdateStatusAsync_ApprovalDraftsAllHistoriesAndReopensGrading()
     {
         var (db, student, _, submission, examiner) = await SeedAsync();
         var service = new ApplicationService(db);
@@ -336,13 +336,18 @@ public class ApplicationServiceTests
         }, examiner.Id);
 
         Assert.True(approveResult.IsSuccess);
-        Assert.NotNull(approveResult.Data!.OfficialScore);
-        Assert.Equal(6.5m, approveResult.Data.OfficialScore);
 
-        // Official history in DB must still be OFFICIAL
-        var officialHistory = await db.SubmissionGradingHistories
-            .FirstOrDefaultAsync(h => h.SubmissionId == submission.SubmissionId && h.Status == SubmissionGradingHistoryStatus.OFFICIAL);
-        Assert.NotNull(officialHistory);
+        // No result is official any more: every grading history of the submission is a draft.
+        Assert.Null(approveResult.Data!.OfficialScore);
+        var histories = await db.SubmissionGradingHistories
+            .Where(h => h.SubmissionId == submission.SubmissionId)
+            .ToListAsync();
+        Assert.NotEmpty(histories);
+        Assert.All(histories, h => Assert.Equal(SubmissionGradingHistoryStatus.DRAFT, h.Status));
+
+        // The paper is back in grading for the re-grade round.
+        Assert.Equal(SubmissionStatus.Grading,
+            (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == submission.SubmissionId)).Status);
     }
 
     [Fact]
@@ -461,9 +466,9 @@ public class ApplicationServiceTests
         Assert.Equal(ApplicationStatus.APPROVED,
             (await db.Applications.AsNoTracking().SingleAsync(a => a.Id == created.Data.Id)).Status);
 
-        // The regrade is finalized: the old official grade is demoted and a newer one is official.
+        // The regrade is finalized: the approved result is official and a newer one replaces it.
         var oldOfficial = await db.SubmissionGradingHistories
-            .SingleAsync(h => h.SubmissionId == submission.SubmissionId && h.Status == SubmissionGradingHistoryStatus.OFFICIAL);
+            .SingleAsync(h => h.SubmissionId == submission.SubmissionId && h.TotalScore == 6.5m);
         oldOfficial.Status = SubmissionGradingHistoryStatus.DRAFT;
         db.SubmissionGradingHistories.Add(new SubmissionGradingHistory
         {

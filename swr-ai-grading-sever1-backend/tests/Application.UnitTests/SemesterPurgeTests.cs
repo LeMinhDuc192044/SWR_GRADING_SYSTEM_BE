@@ -28,11 +28,32 @@ public class SemesterPurgeTests
             UpdatedDay = DateTime.UtcNow
         };
 
+        var otherSemester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SP25",
+            Name = "Spring 2025",
+            StartDate = new DateOnly(2025, 1, 1),
+            EndDate = new DateOnly(2025, 4, 30),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
         var examination = new Examination
         {
             ExaminationId = Guid.NewGuid(),
             SemesterId = semester.SemesterId,
             Name = "SWR Final",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherExamination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            Name = "Other examination",
             CreatedDay = DateTime.UtcNow,
             UpdatedDay = DateTime.UtcNow
         };
@@ -68,6 +89,19 @@ public class SemesterPurgeTests
             PaperSetId = paperSet.PaperSetId,
             ExaminationCode = "SWR-01",
             StartDate = new DateOnly(2024, 10, 1),
+            StartTime = new TimeOnly(8, 0),
+            Status = ExaminationSessionStatus.STARTED,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherSession = new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            ExaminationId = otherExamination.ExaminationId,
+            ExaminationCode = "OTHER-01",
+            StartDate = new DateOnly(2025, 3, 1),
             StartTime = new TimeOnly(8, 0),
             Status = ExaminationSessionStatus.STARTED,
             CreatedDay = DateTime.UtcNow,
@@ -134,6 +168,16 @@ public class SemesterPurgeTests
             UpdatedDate = new DateOnly(2024, 10, 2)
         };
 
+        var paperSetGradingSession = new GradingSession
+        {
+            GradingSessionId = Guid.NewGuid(),
+            ExaminationSessionId = otherSession.ExaminationSessionId,
+            Title = "Paper-set-linked grading",
+            CreatedDate = new DateOnly(2025, 3, 2),
+            UpdatedDate = new DateOnly(2025, 3, 2)
+        };
+        paperSet.GradingSessions.Add(paperSetGradingSession);
+
         var assignment = new Assignment
         {
             AssignmentId = Guid.NewGuid(),
@@ -155,17 +199,17 @@ public class SemesterPurgeTests
             UpdatedDay = DateTime.UtcNow
         };
 
-        db.Semesters.Add(semester);
-        db.Examinations.Add(examination);
+        db.Semesters.AddRange(semester, otherSemester);
+        db.Examinations.AddRange(examination, otherExamination);
         db.PaperSets.Add(paperSet);
         db.Questions.Add(question);
-        db.ExaminationSessions.Add(session);
+        db.ExaminationSessions.AddRange(session, otherSession);
         db.Students.Add(student);
         db.StudentSubmissions.Add(submission);
         db.SubmissionParsedAnswers.Add(parsedAnswer);
         db.SubmissionGradingHistories.Add(history);
         db.SubmissionItemDetails.Add(detail);
-        db.GradingSessions.Add(gradingSession);
+        db.GradingSessions.AddRange(gradingSession, paperSetGradingSession);
         db.Assignments.Add(assignment);
         db.Applications.Add(application);
         db.StudentSemesters.Add(new StudentSemester
@@ -211,7 +255,7 @@ public class SemesterPurgeTests
         Assert.Equal(1, result.Data!.Examinations);
         Assert.Equal(1, result.Data.ExaminationSessions);
         Assert.Equal(1, result.Data.PaperSetsDeleted);
-        Assert.Equal(1, result.Data.GradingSessions);
+        Assert.Equal(2, result.Data.GradingSessions);
         Assert.Equal(1, result.Data.Assignments);
         Assert.Equal(1, result.Data.Submissions);
         Assert.Equal(1, result.Data.ParsedAnswers);
@@ -222,9 +266,12 @@ public class SemesterPurgeTests
         Assert.Equal(0, result.Data.StoredFilesFailed);
 
         // The semester and everything created under it are gone, including its paper sets.
-        Assert.Empty(await db.Semesters.ToListAsync());
-        Assert.Empty(await db.Examinations.ToListAsync());
-        Assert.Empty(await db.ExaminationSessions.ToListAsync());
+        Assert.Single(await db.Semesters.ToListAsync());
+        Assert.Single(await db.Examinations.ToListAsync());
+        Assert.Single(await db.ExaminationSessions.ToListAsync());
+        Assert.NotNull(await db.Semesters.FindAsync(otherSemester.SemesterId));
+        Assert.NotNull(await db.Examinations.FindAsync(otherExamination.ExaminationId));
+        Assert.NotNull(await db.ExaminationSessions.FindAsync(otherSession.ExaminationSessionId));
         Assert.Empty(await db.PaperSets.ToListAsync());
         Assert.Empty(await db.Questions.ToListAsync());
         Assert.Empty(await db.GradingSessions.ToListAsync());
@@ -336,6 +383,194 @@ public class SemesterPurgeTests
         Assert.Empty(await db.PaperSets.ToListAsync());
 
         storage.Verify(s => s.DeleteAsync("paper-sets/PS2/EQ/questions.docx", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PurgeAsync_DetachesAnswersAndElementsThatOnlyReferenceTheDeletedDiagram()
+    {
+        var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+
+        var semester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SP30",
+            Name = "Spring 2030",
+            StartDate = new DateOnly(2030, 1, 1),
+            EndDate = new DateOnly(2030, 4, 30),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var examination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            SemesterId = semester.SemesterId,
+            Name = "SWR Final",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var paperSet = new PaperSet
+        {
+            PaperSetId = Guid.NewGuid(),
+            PaperSetCode = "PS30",
+            ExaminationId = examination.ExaminationId,
+            TotalQuestions = 1,
+            UploadedById = Guid.NewGuid(),
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        var diagram = new Diagram { DiagramId = Guid.NewGuid(), Name = "Use case diagram" };
+        var element = new DiagramElement
+        {
+            ElementId = Guid.NewGuid(),
+            DiagramId = diagram.DiagramId,
+            ElementCode = "UC01",
+            Name = "Login"
+        };
+
+        var question = new Question
+        {
+            QuestionId = Guid.NewGuid(),
+            PaperSetId = paperSet.PaperSetId,
+            DiagramId = diagram.DiagramId,
+            Title = "Q1",
+            Content = "Draw the use case diagram",
+            Point = 1,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var session = new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            SemesterId = semester.SemesterId,
+            ExaminationId = examination.ExaminationId,
+            PaperSetId = paperSet.PaperSetId,
+            ExaminationCode = "SWR-30",
+            StartDate = new DateOnly(2030, 3, 1),
+            StartTime = new TimeOnly(8, 0),
+            Status = ExaminationSessionStatus.STARTED,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        // A different semester keeps its own paper set, but one of its answers and one of its
+        // elements still point at the diagram element deleted by the purge.
+        var otherSemester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SP31",
+            Name = "Spring 2031",
+            StartDate = new DateOnly(2031, 1, 1),
+            EndDate = new DateOnly(2031, 4, 30),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherPaperSet = new PaperSet
+        {
+            PaperSetId = Guid.NewGuid(),
+            PaperSetCode = "PS31",
+            TotalQuestions = 1,
+            UploadedById = Guid.NewGuid(),
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        var otherDiagram = new Diagram { DiagramId = Guid.NewGuid(), Name = "Use case diagram" };
+
+        // The other paper set reuses the purged diagram, so only the link has to be cleared.
+        var otherQuestion = new Question
+        {
+            QuestionId = Guid.NewGuid(),
+            PaperSetId = otherPaperSet.PaperSetId,
+            DiagramId = diagram.DiagramId,
+            Title = "Q1",
+            Content = "Draw the use case diagram",
+            Point = 1,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherSubmission = new StudentSubmission
+        {
+            SubmissionId = Guid.NewGuid(),
+            StudentId = Guid.NewGuid(),
+            UploadedById = Guid.NewGuid(),
+            Status = SubmissionStatus.Final,
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        var otherAnswer = new SubmissionParsedAnswer
+        {
+            ParsedAnswerId = Guid.NewGuid(),
+            SubmissionId = otherSubmission.SubmissionId,
+            QuestionId = otherQuestion.QuestionId,
+            ElementId = element.ElementId,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var otherElement = new DiagramElement
+        {
+            ElementId = Guid.NewGuid(),
+            DiagramId = otherDiagram.DiagramId,
+            ElementCode = "UC01",
+            Name = "Login copy",
+            ElementReferenceId = element.ElementId
+        };
+
+        db.AddRange(semester, examination, paperSet, diagram, element, question, session);
+        db.AddRange(otherSemester, otherPaperSet, otherDiagram, otherQuestion, otherSubmission, otherAnswer, otherElement);
+        await db.SaveChangesAsync();
+
+        var semesterRepository = new Mock<ISemesterRepository>();
+        semesterRepository
+            .Setup(repository => repository.GetByIdAsync(semester.SemesterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(semester);
+
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork
+            .Setup(work => work.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken token) => db.SaveChangesAsync(token));
+
+        var service = new SemesterService(
+            semesterRepository.Object,
+            new Mock<IExaminationRepository>().Object,
+            new Mock<IPaperSetRepository>().Object,
+            new Mock<IUserRepository>().Object,
+            db,
+            unitOfWork.Object,
+            new Mock<ISupabaseStorage>().Object);
+
+        var result = await service.PurgeAsync(semester.SemesterId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0, result.Data!.ParsedAnswers);
+
+        // The purged semester and its diagram are gone.
+        Assert.Null(await db.Semesters.FindAsync(semester.SemesterId));
+        Assert.Null(await db.PaperSets.FindAsync(paperSet.PaperSetId));
+        Assert.Null(await db.Questions.FindAsync(question.QuestionId));
+        Assert.Null(await db.Diagrams.FindAsync(diagram.DiagramId));
+        Assert.Null(await db.DiagramElements.FindAsync(element.ElementId));
+
+        // The other semester keeps its answer and element, detached from the deleted rows.
+        var storedAnswer = await db.SubmissionParsedAnswers.FindAsync(otherAnswer.ParsedAnswerId);
+        Assert.NotNull(storedAnswer);
+        Assert.Null(storedAnswer!.ElementId);
+
+        var storedElement = await db.DiagramElements.FindAsync(otherElement.ElementId);
+        Assert.NotNull(storedElement);
+        Assert.Null(storedElement!.ElementReferenceId);
+
+        var storedQuestion = await db.Questions.FindAsync(otherQuestion.QuestionId);
+        Assert.NotNull(storedQuestion);
+        Assert.Null(storedQuestion!.DiagramId);
     }
 
     [Fact]

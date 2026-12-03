@@ -103,10 +103,33 @@ public sealed class GradingSessionService : IGradingSessionService
 
         var assignmentsBySession = assignments.ToLookup(a => a.GradingSessionId);
 
+        var submissionIds = assignments
+            .Select(a => a.SubmissionId)
+            .Distinct()
+            .ToList();
+
+        var studentsBySubmission = (await _db.StudentSubmissions
+                .AsNoTracking()
+                .Where(s => submissionIds.Contains(s.SubmissionId))
+                .Select(s => new
+                {
+                    s.SubmissionId,
+                    s.Student.StudentCode,
+                    s.Student.FullName
+                })
+                .ToListAsync(ct))
+            .ToDictionary(
+                s => s.SubmissionId,
+                s => (Code: s.StudentCode, Name: s.FullName));
+
         var items = sessions.Select(g =>
         {
             var mine = assignmentsBySession[g.GradingSessionId]
-                .Select(MapAssignment)
+                .Select(a => MapAssignment(
+                    a,
+                    studentsBySubmission.GetValueOrDefault(
+                        a.SubmissionId,
+                        (Code: string.Empty, Name: string.Empty))))
                 .ToList();
 
             return new MonitorGradingSessionDTO
@@ -280,12 +303,16 @@ public sealed class GradingSessionService : IGradingSessionService
         NumberSubmissions = session.NumberSubmissions
     };
 
-    private static AssignmentDTO MapAssignment(Assignment assignment) => new()
+    private static AssignmentDTO MapAssignment(
+        Assignment assignment,
+        (string Code, string Name) student) => new()
     {
         AssignmentId = assignment.AssignmentId,
         GradingSessionId = assignment.GradingSessionId,
         SubmissionId = assignment.SubmissionId,
         StaffId = assignment.StaffId,
+        StudentCode = student.Code,
+        StudentName = student.Name,
         Status = assignment.Status,
         AssignedDate = assignment.AssignedDate,
         UpdatedDate = assignment.UpdatedDate
