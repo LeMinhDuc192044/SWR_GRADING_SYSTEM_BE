@@ -1226,6 +1226,8 @@ public sealed class AssignmentService : IAssignmentService
             GradingSessionId = a.GradingSessionId,
             SubmissionId = a.SubmissionId,
             StaffId = a.StaffId,
+            StudentCode = a.Submission.Student.StudentCode,
+            StudentName = a.Submission.Student.FullName,
             Status = a.Status,
             AssignedDate = a.AssignedDate,
             UpdatedDate = a.UpdatedDate,

@@ -224,6 +224,18 @@ public class SemesterService : ISemesterService
 			.ToListAsync(ct);
 		var elementIds = diagramElements.Select(e => e.ElementId).ToList();
 
+		// Elements of paper sets that are not purged can reuse one of these as their template,
+		// so the self-reference has to be cleared before the referenced elements are removed.
+		var referringElements = await _dbContext.DiagramElements
+			.Where(e => e.ElementReferenceId != null && elementIds.Contains(e.ElementReferenceId.Value))
+			.ToListAsync(ct);
+
+		// A diagram can be shared with a paper set outside the semester (the diagram library is
+		// reused when paper sets are copied), so those questions lose the link instead of the row.
+		var referringQuestions = await _dbContext.Questions
+			.Where(q => q.DiagramId != null && diagramIds.Contains(q.DiagramId.Value))
+			.ToListAsync(ct);
+
 		var submissionIds = await _dbContext.StudentSubmissions
 			.Where(s => s.ExaminationSessionId != null && sessionIds.Contains(s.ExaminationSessionId.Value))
 			.Select(s => s.SubmissionId)
@@ -237,12 +249,23 @@ public class SemesterService : ISemesterService
 		var histories = await _dbContext.SubmissionGradingHistories
 			.Where(h => submissionIds.Contains(h.SubmissionId))
 			.ToListAsync(ct);
+		// An answer of a submission outside the semester can still point at a diagram element that
+		// belongs to it, so parsed answers are also collected by element: those rows are kept, but
+		// their link is cleared before the element is deleted.
 		var parsedAnswers = await _dbContext.SubmissionParsedAnswers
-			.Where(p => submissionIds.Contains(p.SubmissionId) || questionIds.Contains(p.QuestionId))
+			.Where(p => submissionIds.Contains(p.SubmissionId)
+				|| questionIds.Contains(p.QuestionId)
+				|| (p.ElementId != null && elementIds.Contains(p.ElementId.Value)))
 			.ToListAsync(ct);
 
+		// Only the answers created under the semester are removed; the others are kept and their
+		// element link is cleared instead.
+		var parsedAnswersToDelete = parsedAnswers
+			.Where(p => submissionIds.Contains(p.SubmissionId) || questionIds.Contains(p.QuestionId))
+			.ToList();
+
 		var historyIds = histories.Select(h => h.HistoryId).ToList();
-		var parsedAnswerIds = parsedAnswers.Select(p => p.ParsedAnswerId).ToList();
+		var parsedAnswerIds = parsedAnswersToDelete.Select(p => p.ParsedAnswerId).ToList();
 		var details = await _dbContext.SubmissionItemDetails
 			.Where(d => historyIds.Contains(d.EvaluationId) || parsedAnswerIds.Contains(d.ParsedAnswerId))
 			.ToListAsync(ct);
@@ -283,7 +306,7 @@ public class SemesterService : ISemesterService
 		var storagePaths = paperSets
 			.SelectMany(p => new[] { p.FileQuestionDocs, p.FileAnswerRubric, p.FileAnswerTemplate })
 			.Concat(submissions.Select(s => s.FileSubmissions))
-			.Concat(parsedAnswers.Select(p => p.ExtractedImageUrl))
+			.Concat(parsedAnswersToDelete.Select(p => p.ExtractedImageUrl))
 			.Where(path => !string.IsNullOrWhiteSpace(path)
 				&& !path!.StartsWith("http", StringComparison.OrdinalIgnoreCase))
 			.Select(path => path!)
@@ -300,7 +323,7 @@ public class SemesterService : ISemesterService
 			GradingSessions = gradingSessions.Count,
 			Assignments = assignments.Count,
 			Submissions = submissions.Count,
-			ParsedAnswers = parsedAnswers.Count,
+			ParsedAnswers = parsedAnswersToDelete.Count,
 			GradingHistories = histories.Count,
 			Applications = applications.Count,
 			StudentSemesters = enrolments.Count
@@ -319,15 +342,22 @@ public class SemesterService : ISemesterService
 		foreach (var element in diagramElements)
 			if (element.ElementReferenceId.HasValue && elementIds.Contains(element.ElementReferenceId.Value))
 				element.ElementReferenceId = null;
+		foreach (var element in referringElements)
+			element.ElementReferenceId = null;
+		foreach (var question in referringQuestions)
+			question.DiagramId = null;
 
 		await _unitOfWork.SaveChangesAsync(ct);
 
-		// Children first so foreign keys never block the delete on a real database.
+		// Children first, saved one level at a time: the delete order is explicit instead of
+		// depending on how the provider sorts a single batch, so nothing can block on a key.
 		_dbContext.SubmissionItemDetails.RemoveRange(details);
 		_dbContext.SubmissionGradingHistories.RemoveRange(histories);
-		_dbContext.SubmissionParsedAnswers.RemoveRange(parsedAnswers);
+		_dbContext.SubmissionParsedAnswers.RemoveRange(parsedAnswersToDelete);
 		_dbContext.Applications.RemoveRange(applications);
 		_dbContext.Assignments.RemoveRange(assignments);
+		await _unitOfWork.SaveChangesAsync(ct);
+
 		_dbContext.StudentSubmissions.RemoveRange(submissions);
 		_dbContext.GradingSessions.RemoveRange(gradingSessions);
 		_dbContext.StudentExaminationSessions.RemoveRange(roster);
@@ -335,12 +365,13 @@ public class SemesterService : ISemesterService
 		_dbContext.QuestionCriteria.RemoveRange(criteria);
 		_dbContext.DiagramElements.RemoveRange(diagramElements);
 		_dbContext.Diagrams.RemoveRange(diagrams);
+		await _unitOfWork.SaveChangesAsync(ct);
+
 		_dbContext.Questions.RemoveRange(questions);
 		_dbContext.PaperSets.RemoveRange(paperSets);
 		_dbContext.Examinations.RemoveRange(examinations);
 		_dbContext.StudentSemesters.RemoveRange(enrolments);
 		_dbContext.Semesters.Remove(semester);
-
 		await _unitOfWork.SaveChangesAsync(ct);
 		if (transaction is not null)
 			await transaction.CommitAsync(ct);

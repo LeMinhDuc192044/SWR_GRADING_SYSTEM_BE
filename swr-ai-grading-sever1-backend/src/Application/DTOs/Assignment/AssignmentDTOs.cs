@@ -9,6 +9,8 @@ public sealed class AssignmentDTO
     public Guid GradingSessionId { get; set; }
     public Guid SubmissionId { get; set; }
     public Guid StaffId { get; set; }
+    public string StudentCode { get; set; } = string.Empty;
+    public string StudentName { get; set; } = string.Empty;
     public AssignmentStatus Status { get; set; }
     public DateTime AssignedDate { get; set; }
     public DateTime UpdatedDate { get; set; }
