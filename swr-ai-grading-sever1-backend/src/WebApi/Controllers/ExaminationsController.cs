@@ -21,8 +21,9 @@ public class ExaminationsController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll(
         [FromQuery] PagedRequest request,
+        [FromQuery] Guid? semesterId,
         CancellationToken ct)
-        => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, ct)));
+        => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, semesterId, ct)));
 
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)

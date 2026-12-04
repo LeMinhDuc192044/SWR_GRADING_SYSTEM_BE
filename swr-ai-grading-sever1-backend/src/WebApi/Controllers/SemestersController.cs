@@ -18,14 +18,16 @@ public class SemestersController : ControllerBase
     }
 
     [HttpGet]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> GetAll(
         [FromQuery] PagedRequest request,
+        [FromQuery] string? sortBy,
+        [FromQuery] string? sortOrder,
         CancellationToken ct)
-        => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, ct)));
+        => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, sortBy, sortOrder, ct)));
 
     [HttpGet("{id:guid}")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
     {
         var result = await _service.GetByIdAsync(id, ct);

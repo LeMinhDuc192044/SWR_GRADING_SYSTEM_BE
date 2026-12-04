@@ -9,3 +9,14 @@ public sealed class ExportReportFileDto
     public string FileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 }
+
+/// <summary>
+/// Tùy chọn lọc và sắp xếp khi xuất bảng điểm Excel.
+/// </summary>
+public sealed class ExportExaminationScoresOptions
+{
+    public Guid? ExaminationSessionId { get; set; }
+    public bool OnlyFinalized { get; set; }
+    public string? SortBy { get; set; }
+    public string? SortOrder { get; set; }
+}

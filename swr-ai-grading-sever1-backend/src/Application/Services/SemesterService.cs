@@ -38,12 +38,39 @@ public class SemesterService : ISemesterService
 		_storage = storage;
 	}
 
-	public async Task<PagedResult<SemesterDTO>> GetPagedAsync(PagedRequest request, CancellationToken ct = default)
+	public async Task<PagedResult<SemesterDTO>> GetPagedAsync(
+		PagedRequest request,
+		string? sortBy = null,
+		string? sortOrder = null,
+		CancellationToken ct = default)
 	{
 		var semesters = await _repository.GetAllAsync(ct);
 		var totalCount = semesters.Count;
-		var items = semesters
-			.OrderByDescending(s => s.StartDate)
+		var isAscending = string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase);
+
+		IEnumerable<Semester> sorted = (sortBy?.Trim().ToLowerInvariant()) switch
+		{
+			"semestercode" or "code" => isAscending
+				? semesters.OrderBy(s => s.SemesterCode, StringComparer.OrdinalIgnoreCase)
+				: semesters.OrderByDescending(s => s.SemesterCode, StringComparer.OrdinalIgnoreCase),
+			"name" => isAscending
+				? semesters.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+				: semesters.OrderByDescending(s => s.Name, StringComparer.OrdinalIgnoreCase),
+			"enddate" => isAscending
+				? semesters.OrderBy(s => s.EndDate)
+				: semesters.OrderByDescending(s => s.EndDate),
+			"status" => isAscending
+				? semesters.OrderBy(s => s.Status).ThenByDescending(s => s.StartDate)
+				: semesters.OrderByDescending(s => s.Status).ThenByDescending(s => s.StartDate),
+			"createdday" or "created" => isAscending
+				? semesters.OrderBy(s => s.CreatedDay)
+				: semesters.OrderByDescending(s => s.CreatedDay),
+			_ => isAscending
+				? semesters.OrderBy(s => s.StartDate)
+				: semesters.OrderByDescending(s => s.StartDate)
+		};
+
+		var items = sorted
 			.Skip((request.Page - 1) * request.PageSize)
 			.Take(request.PageSize)
 			.Select(ToDto)
