@@ -828,12 +828,17 @@ public sealed class SubmissionService : ISubmissionService
                 continue;
 
             var isAi = history.EvaluationType == EvaluationType.AI;
+            var scoreText = history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture);
             timeline.Add(new SubmissionHistoryTimelineEventDto
             {
-                Stage = isAi ? "AIGrading" : (history.GradingRound == 1 ? "LecturerGrading" : "Regrading"),
+                Stage = isAi
+                    ? "AIGrading"
+                    : (history.GradingRound <= 1 ? "LecturerGrading" : "Regrading"),
                 Title = isAi
-                    ? $"AI chấm điểm vòng {history.GradingRound} (Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})"
-                    : $"Giảng viên chấm vòng {history.GradingRound} ({(isOfficial ? "Chính thức" : "Nháp")}, Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})",
+                    ? $"AI chấm nháp (Điểm: {scoreText})"
+                    : history.GradingRound > 0
+                        ? $"Giảng viên nộp điểm lần {history.GradingRound} ({(isOfficial ? "Chính thức" : "Đã thay thế")}, Điểm: {scoreText})"
+                        : $"Giảng viên chấm nháp (Nháp, Điểm: {scoreText})",
                 Timestamp = history.CreatedAt,
                 IsCompleted = true
             });
