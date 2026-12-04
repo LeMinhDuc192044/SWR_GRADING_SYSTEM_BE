@@ -24,6 +24,14 @@ public interface IReportService
     Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(Guid examinationId, CancellationToken ct = default);
 
     /// <summary>
+    /// Xuất bảng điểm của kỳ thi ra file Excel (.xlsx) có hỗ trợ lọc theo ca thi, trạng thái chốt điểm và sắp xếp.
+    /// </summary>
+    Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
+        Guid examinationId,
+        ExportExaminationScoresOptions options,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Báo cáo phổ điểm so sánh song song giữa AI và Human trên các bài có trạng thái OFFICIAL (lọc theo Kỳ thi hoặc Học kỳ).
     /// </summary>
     Task<Result<ScoreDistributionComparisonDto>> GetScoreDistributionComparisonAsync(

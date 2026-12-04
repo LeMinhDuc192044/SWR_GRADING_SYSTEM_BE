@@ -87,15 +87,25 @@ public sealed class ReportService : IReportService
         });
     }
 
-    public async Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
+    public Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
         Guid examinationId,
         CancellationToken ct = default)
+        => ExportExaminationScoresAsync(examinationId, new ExportExaminationScoresOptions(), ct);
+
+    public async Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
+        Guid examinationId,
+        ExportExaminationScoresOptions options,
+        CancellationToken ct = default)
     {
-        var context = await LoadReportContextAsync(examinationId, ct);
+        options ??= new ExportExaminationScoresOptions();
+
+        var context = await LoadReportContextAsync(examinationId, options.ExaminationSessionId, ct);
         if (context is null)
             return Result<ExportReportFileDto>.Failure("Examination not found.", "EXAM_NOT_FOUND");
+        if (options.ExaminationSessionId.HasValue && context.ExamSessions.Count == 0)
+            return Result<ExportReportFileDto>.Failure("Examination session not found in this examination.", "EXAM_SESSION_NOT_FOUND");
 
-        var rows = BuildExportRows(context);
+        var rows = ApplyExportOptions(BuildExportRows(context), options);
         var finalizedScores = rows
             .Where(r => r.FinalOfficialScore.HasValue)
             .Select(r => r.FinalOfficialScore!.Value)
@@ -124,7 +134,13 @@ public sealed class ReportService : IReportService
         });
     }
 
-    private async Task<ExaminationReportContext?> LoadReportContextAsync(Guid examinationId, CancellationToken ct)
+    private Task<ExaminationReportContext?> LoadReportContextAsync(Guid examinationId, CancellationToken ct)
+        => LoadReportContextAsync(examinationId, null, ct);
+
+    private async Task<ExaminationReportContext?> LoadReportContextAsync(
+        Guid examinationId,
+        Guid? examinationSessionId,
+        CancellationToken ct)
     {
         var examination = await _db.Examinations
             .AsNoTracking()
@@ -134,9 +150,14 @@ public sealed class ReportService : IReportService
         if (examination is null)
             return null;
 
-        var examSessions = await _db.ExaminationSessions
+        var sessionQuery = _db.ExaminationSessions
             .AsNoTracking()
-            .Where(es => es.ExaminationId == examinationId)
+            .Where(es => es.ExaminationId == examinationId);
+
+        if (examinationSessionId.HasValue)
+            sessionQuery = sessionQuery.Where(es => es.ExaminationSessionId == examinationSessionId.Value);
+
+        var examSessions = await sessionQuery
             .OrderBy(es => es.StartDate)
             .ThenBy(es => es.StartTime)
             .ThenBy(es => es.ExaminationCode)
@@ -235,10 +256,63 @@ public sealed class ReportService : IReportService
             rows.Add(CreateRow(submission.Student, session, submission, application));
         }
 
-        return rows
+        var sorted = rows
             .OrderBy(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        return sorted;
+    }
+
+    private static List<GradeReportRow> ApplyExportOptions(
+        List<GradeReportRow> rows,
+        ExportExaminationScoresOptions options)
+    {
+        IEnumerable<GradeReportRow> query = rows;
+
+        if (options.OnlyFinalized)
+            query = query.Where(r => r.FinalOfficialScore.HasValue);
+
+        var isDesc = string.Equals(options.SortOrder, "desc", StringComparison.OrdinalIgnoreCase);
+
+        query = (options.SortBy?.Trim().ToLowerInvariant()) switch
+        {
+            "studentcode" => isDesc
+                ? query.OrderByDescending(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "fullname" or "studentname" => isDesc
+                ? query.OrderByDescending(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "finalscore" or "score" => isDesc
+                ? query.OrderByDescending(r => r.FinalOfficialScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.FinalOfficialScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "aiscore" => isDesc
+                ? query.OrderByDescending(r => r.AiScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.AiScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "round1score" => isDesc
+                ? query.OrderByDescending(r => r.Round1Score ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.Round1Score ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "regradescore" => isDesc
+                ? query.OrderByDescending(r => r.RegradeScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.RegradeScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            _ => isDesc
+                ? query.OrderByDescending(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
+                    .ThenByDescending(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+        };
+
+        return query.ToList();
     }
 
     private static GradeReportRow CreateRow(
@@ -254,6 +328,7 @@ public sealed class ReportService : IReportService
                 StudentCode = student?.StudentCode ?? string.Empty,
                 FullName = student?.FullName ?? string.Empty,
                 SessionCode = session?.ExaminationCode ?? string.Empty,
+                HasSubmission = false,
                 SubmissionStatus = "Chưa nộp bài",
                 RegradeStatus = FormatApplicationStatus(application?.Status, hasRegradeRound: false),
                 Notes = application is not null ? $"Đơn PK: {application.Status}" : "Vắng / Chưa có bài nộp"
@@ -276,6 +351,7 @@ public sealed class ReportService : IReportService
             StudentCode = student?.StudentCode ?? string.Empty,
             FullName = student?.FullName ?? string.Empty,
             SessionCode = session?.ExaminationCode ?? submission.ExaminationSession?.ExaminationCode ?? string.Empty,
+            HasSubmission = true,
             SubmissionStatus = FormatSubmissionStatus(submission.Status),
             AiScore = scores.AiScore,
             Round1Score = scores.Round1OfficialScore,
@@ -401,11 +477,12 @@ public sealed class ReportService : IReportService
         ws.Cell(2, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         ws.Cell(2, 1).Style.Font.Italic = true;
 
+        var submittedCount = rows.Count(r => r.HasSubmission);
         var avgText = finalizedScores.Count > 0
             ? Math.Round(finalizedScores.Average(), 2, MidpointRounding.AwayFromZero).ToString("0.00")
             : "—";
         ws.Cell(3, 1).Value =
-            $"Tổng SV: {rows.Count} | Đã nộp bài: {context.Submissions.Count} | Đã chốt điểm: {finalizedScores.Count} | Điểm TB: {avgText}";
+            $"Tổng SV: {rows.Count} | Đã nộp bài: {submittedCount} | Đã chốt điểm: {finalizedScores.Count} | Điểm TB: {avgText}";
         ws.Range(3, 1, 3, 11).Merge();
         ws.Cell(3, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
@@ -481,10 +558,11 @@ public sealed class ReportService : IReportService
         ws.Cell(3, 1).Style.Font.Bold = true;
         ws.Cell(3, 2).Style.Font.Bold = true;
 
+        var submittedCount = rows.Count(r => r.HasSubmission);
         var summaryItems = new (string Label, string Value)[]
         {
             ("Tổng sinh viên", rows.Count.ToString()),
-            ("Tổng bài đã nộp", context.Submissions.Count.ToString()),
+            ("Tổng bài đã nộp", submittedCount.ToString()),
             ("Số bài đã chốt điểm", finalizedScores.Count.ToString()),
             ("Điểm trung bình", finalizedScores.Count > 0 ? Math.Round(finalizedScores.Average(), 2).ToString("0.00") : "—"),
             ("Điểm cao nhất", finalizedScores.Count > 0 ? finalizedScores.Max().ToString("0.00") : "—"),
@@ -605,6 +683,7 @@ public sealed class ReportService : IReportService
         public string StudentCode { get; init; } = string.Empty;
         public string FullName { get; init; } = string.Empty;
         public string SessionCode { get; init; } = string.Empty;
+        public bool HasSubmission { get; init; }
         public string SubmissionStatus { get; init; } = string.Empty;
         public decimal? AiScore { get; init; }
         public decimal? Round1Score { get; init; }
@@ -953,7 +1032,11 @@ public sealed class ReportService : IReportService
             SemesterName = session?.Semester?.Name ?? string.Empty,
             SemesterCode = session?.Semester?.SemesterCode ?? string.Empty,
             OfficialScore = officialHistory.TotalScore ?? officialHistory.Details.Sum(d => d.Score),
-            GradedBy = assignment?.Staff?.FullName ?? string.Empty,
+            GradedBy = !string.IsNullOrWhiteSpace(assignment?.Staff?.FullName)
+                ? assignment.Staff.FullName
+                : officialHistory.EvaluationType == EvaluationType.AI
+                    ? "AI"
+                    : "Giảng viên",
             GradedById = assignment?.StaffId,
             HistoryId = officialHistory.HistoryId,
             GradedAt = officialHistory.CreatedAt,
