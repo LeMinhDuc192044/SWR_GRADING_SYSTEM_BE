@@ -101,6 +101,36 @@ public sealed class SemesterPurgeResultDto
     public List<string> StorageErrors { get; set; } = [];
 }
 
+/// <summary>
+/// A semester with its examinations, and under each examination its sessions.
+/// </summary>
+public sealed class SemesterOverviewDTO
+{
+    public Guid SemesterId { get; set; }
+    public string SemesterCode { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public IReadOnlyList<SemesterOverviewExaminationDTO> Examinations { get; set; } = [];
+}
+
+public sealed class SemesterOverviewExaminationDTO
+{
+    public Guid ExaminationId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public IReadOnlyList<SemesterOverviewSessionDTO> Sessions { get; set; } = [];
+}
+
+public sealed class SemesterOverviewSessionDTO
+{
+    public Guid ExaminationSessionId { get; set; }
+    public string ExaminationCode { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public TimeOnly StartTime { get; set; }
+}
+
 public sealed class StudentSemesterImportResultDto
 {
     /// <summary>

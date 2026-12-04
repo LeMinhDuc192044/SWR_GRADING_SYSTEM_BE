@@ -58,6 +58,46 @@ public class SemesterService : ISemesterService
 		};
 	}
 
+	// Every semester with its examinations and, under each examination, its sessions.
+	public async Task<IReadOnlyList<SemesterOverviewDTO>> GetWithExaminationsAsync(CancellationToken ct = default)
+	{
+		return await _dbContext.Semesters
+			.AsNoTracking()
+			.OrderByDescending(s => s.StartDate)
+			.ThenBy(s => s.SemesterCode)
+			.Select(s => new SemesterOverviewDTO
+			{
+				SemesterId = s.SemesterId,
+				SemesterCode = s.SemesterCode,
+				Name = s.Name,
+				StartDate = s.StartDate,
+				EndDate = s.EndDate,
+				Examinations = s.Examinations
+					.OrderBy(e => e.StartDate)
+					.ThenBy(e => e.Name)
+					.Select(e => new SemesterOverviewExaminationDTO
+					{
+						ExaminationId = e.ExaminationId,
+						Name = e.Name,
+						StartDate = e.StartDate,
+						EndDate = e.EndDate,
+						Sessions = e.StudentExaminations
+							.OrderBy(es => es.StartDate)
+							.ThenBy(es => es.StartTime)
+							.Select(es => new SemesterOverviewSessionDTO
+							{
+								ExaminationSessionId = es.ExaminationSessionId,
+								ExaminationCode = es.ExaminationCode,
+								StartDate = es.StartDate,
+								StartTime = es.StartTime
+							})
+							.ToList()
+					})
+					.ToList()
+			})
+			.ToListAsync(ct);
+	}
+
 	public async Task<Result<SemesterDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default)
 	{
 		var semester = await _repository.GetByIdAsync(id, ct);

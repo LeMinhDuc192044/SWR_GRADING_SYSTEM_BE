@@ -24,6 +24,12 @@ public class SemestersController : ControllerBase
         CancellationToken ct)
         => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, ct)));
 
+    // Every semester with its examinations and, under each examination, its sessions.
+    [HttpGet("with-examinations")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    public async Task<IActionResult> GetWithExaminations(CancellationToken ct)
+        => Ok(ApiResponse.Success(await _service.GetWithExaminationsAsync(ct)));
+
     [HttpGet("{id:guid}")]
     [Authorize(Roles = "Admin,Examiner")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
