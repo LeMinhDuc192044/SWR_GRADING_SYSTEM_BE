@@ -11,7 +11,7 @@ public sealed class ExportReportFileDto
 }
 
 /// <summary>
-/// Tùy chọn lọc, sắp xếp và giới hạn số dòng khi xuất bảng điểm Excel.
+/// Tùy chọn lọc và sắp xếp khi xuất bảng điểm Excel.
 /// </summary>
 public sealed class ExportExaminationScoresOptions
 {
@@ -19,5 +19,4 @@ public sealed class ExportExaminationScoresOptions
     public bool OnlyFinalized { get; set; }
     public string? SortBy { get; set; }
     public string? SortOrder { get; set; }
-    public int? Limit { get; set; }
 }

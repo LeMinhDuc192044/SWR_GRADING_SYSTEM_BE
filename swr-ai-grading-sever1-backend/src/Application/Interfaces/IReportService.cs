@@ -24,7 +24,7 @@ public interface IReportService
     Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(Guid examinationId, CancellationToken ct = default);
 
     /// <summary>
-    /// Xuất bảng điểm của kỳ thi ra file Excel (.xlsx) có hỗ trợ lọc theo ca thi, trạng thái chốt điểm, sắp xếp và giới hạn số dòng.
+    /// Xuất bảng điểm của kỳ thi ra file Excel (.xlsx) có hỗ trợ lọc theo ca thi, trạng thái chốt điểm và sắp xếp.
     /// </summary>
     Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
         Guid examinationId,

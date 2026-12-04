@@ -98,8 +98,6 @@ public sealed class ReportService : IReportService
         CancellationToken ct = default)
     {
         options ??= new ExportExaminationScoresOptions();
-        if (options.Limit is <= 0)
-            return Result<ExportReportFileDto>.Failure("Limit must be greater than 0.", "INVALID_LIMIT");
 
         var context = await LoadReportContextAsync(examinationId, options.ExaminationSessionId, ct);
         if (context is null)
@@ -314,9 +312,6 @@ public sealed class ReportService : IReportService
                     .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
         };
 
-        if (options.Limit is > 0)
-            query = query.Take(options.Limit.Value);
-
         return query.ToList();
     }
 
@@ -333,6 +328,7 @@ public sealed class ReportService : IReportService
                 StudentCode = student?.StudentCode ?? string.Empty,
                 FullName = student?.FullName ?? string.Empty,
                 SessionCode = session?.ExaminationCode ?? string.Empty,
+                HasSubmission = false,
                 SubmissionStatus = "Chưa nộp bài",
                 RegradeStatus = FormatApplicationStatus(application?.Status, hasRegradeRound: false),
                 Notes = application is not null ? $"Đơn PK: {application.Status}" : "Vắng / Chưa có bài nộp"
@@ -355,6 +351,7 @@ public sealed class ReportService : IReportService
             StudentCode = student?.StudentCode ?? string.Empty,
             FullName = student?.FullName ?? string.Empty,
             SessionCode = session?.ExaminationCode ?? submission.ExaminationSession?.ExaminationCode ?? string.Empty,
+            HasSubmission = true,
             SubmissionStatus = FormatSubmissionStatus(submission.Status),
             AiScore = scores.AiScore,
             Round1Score = scores.Round1OfficialScore,
@@ -480,11 +477,12 @@ public sealed class ReportService : IReportService
         ws.Cell(2, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         ws.Cell(2, 1).Style.Font.Italic = true;
 
+        var submittedCount = rows.Count(r => r.HasSubmission);
         var avgText = finalizedScores.Count > 0
             ? Math.Round(finalizedScores.Average(), 2, MidpointRounding.AwayFromZero).ToString("0.00")
             : "—";
         ws.Cell(3, 1).Value =
-            $"Tổng SV: {rows.Count} | Đã nộp bài: {context.Submissions.Count} | Đã chốt điểm: {finalizedScores.Count} | Điểm TB: {avgText}";
+            $"Tổng SV: {rows.Count} | Đã nộp bài: {submittedCount} | Đã chốt điểm: {finalizedScores.Count} | Điểm TB: {avgText}";
         ws.Range(3, 1, 3, 11).Merge();
         ws.Cell(3, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
@@ -560,10 +558,11 @@ public sealed class ReportService : IReportService
         ws.Cell(3, 1).Style.Font.Bold = true;
         ws.Cell(3, 2).Style.Font.Bold = true;
 
+        var submittedCount = rows.Count(r => r.HasSubmission);
         var summaryItems = new (string Label, string Value)[]
         {
             ("Tổng sinh viên", rows.Count.ToString()),
-            ("Tổng bài đã nộp", context.Submissions.Count.ToString()),
+            ("Tổng bài đã nộp", submittedCount.ToString()),
             ("Số bài đã chốt điểm", finalizedScores.Count.ToString()),
             ("Điểm trung bình", finalizedScores.Count > 0 ? Math.Round(finalizedScores.Average(), 2).ToString("0.00") : "—"),
             ("Điểm cao nhất", finalizedScores.Count > 0 ? finalizedScores.Max().ToString("0.00") : "—"),
@@ -684,6 +683,7 @@ public sealed class ReportService : IReportService
         public string StudentCode { get; init; } = string.Empty;
         public string FullName { get; init; } = string.Empty;
         public string SessionCode { get; init; } = string.Empty;
+        public bool HasSubmission { get; init; }
         public string SubmissionStatus { get; init; } = string.Empty;
         public decimal? AiScore { get; init; }
         public decimal? Round1Score { get; init; }

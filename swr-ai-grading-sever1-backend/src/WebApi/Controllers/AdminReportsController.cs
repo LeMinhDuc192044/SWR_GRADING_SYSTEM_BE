@@ -57,7 +57,7 @@ public sealed class AdminReportsController : ControllerBase
     /// <summary>
     /// GET /api/admin/reports/examinations/{examId}/export
     /// Xuất bảng điểm của kỳ thi ra file Excel (.xlsx) để nộp phòng Đào tạo.
-    /// Hỗ trợ lọc theo ca thi (examinationSessionId), chỉ lấy bài đã chốt điểm (onlyFinalized), sắp xếp (sortBy, sortOrder) và giới hạn số dòng (limit).
+    /// Hỗ trợ lọc theo ca thi (examinationSessionId), chỉ lấy bài đã chốt điểm (onlyFinalized) và sắp xếp (sortBy, sortOrder).
     /// </summary>
     [HttpGet("examinations/{examId:guid}/export")]
     public async Task<IActionResult> ExportScores(
@@ -66,7 +66,6 @@ public sealed class AdminReportsController : ControllerBase
         [FromQuery] bool onlyFinalized = false,
         [FromQuery] string? sortBy = null,
         [FromQuery] string? sortOrder = null,
-        [FromQuery] int? limit = null,
         CancellationToken ct = default)
     {
         var options = new Application.DTOs.Reports.ExportExaminationScoresOptions
@@ -74,8 +73,7 @@ public sealed class AdminReportsController : ControllerBase
             ExaminationSessionId = examinationSessionId,
             OnlyFinalized = onlyFinalized,
             SortBy = sortBy,
-            SortOrder = sortOrder,
-            Limit = limit
+            SortOrder = sortOrder
         };
 
         var result = await _reportService.ExportExaminationScoresAsync(examId, options, ct);
