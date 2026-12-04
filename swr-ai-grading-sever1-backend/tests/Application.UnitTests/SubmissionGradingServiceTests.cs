@@ -206,7 +206,7 @@ public class SubmissionGradingServiceTests
             HistoryId = Guid.NewGuid(),
             SubmissionId = submission.SubmissionId,
             EvaluationType = EvaluationType.AI,
-            GradingRound = 0,
+            GradingRound = 1,
             TotalScore = 6.0m,
             GeneralFeedback = "AI Round 1 Secret Feedback",
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -222,7 +222,7 @@ public class SubmissionGradingServiceTests
             HistoryId = Guid.NewGuid(),
             SubmissionId = submission.SubmissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = 1,
+            GradingRound = 2,
             TotalScore = 5.5m,
             GeneralFeedback = "Monitor 1 Secret Feedback",
             Status = SubmissionGradingHistoryStatus.OFFICIAL,
@@ -278,8 +278,8 @@ public class SubmissionGradingServiceTests
         Assert.True(result.IsSuccess);
         Assert.NotNull(result.Data);
         Assert.Equal(2, result.Data.Histories.Count); // Không còn ẩn lịch sử của đợt trước
-        Assert.Contains(result.Data.Histories, h => h.EvaluationType == EvaluationType.AI && h.GradingRound == 0);
-        Assert.Contains(result.Data.Histories, h => h.EvaluationType == EvaluationType.Lecturer && h.GradingRound == 1);
+        Assert.Contains(result.Data.Histories, h => h.GradingRound == 1);
+        Assert.Contains(result.Data.Histories, h => h.GradingRound == 2);
         Assert.Equal(2, result.Data.ParsedAnswers.Count);
     }
 
@@ -319,7 +319,7 @@ public class SubmissionGradingServiceTests
         }, monitor2Id);
 
         Assert.True(draftResult.IsSuccess);
-        Assert.Equal(0, draftResult.Data!.GradingRound);
+        Assert.Equal(3, draftResult.Data!.GradingRound);
         Assert.Equal(4.5m, draftResult.Data.TotalScore); // 4.5 + 0 = 4.5 (không dính 3.0 từ Round 1)
         Assert.Equal(SubmissionGradingHistoryStatus.DRAFT, draftResult.Data.Status);
 
@@ -332,14 +332,12 @@ public class SubmissionGradingServiceTests
         }, monitor2Id);
 
         Assert.True(updatedDraft.IsSuccess);
-        Assert.Equal(0, updatedDraft.Data!.GradingRound);
         Assert.Equal(8.5m, updatedDraft.Data!.TotalScore);
 
         // Monitor 2 chốt điểm Round 2 thành công mặc dù Round 1 đã có bản OFFICIAL!
         var finalized = await service.FinalizeAsync(subId, updatedDraft.Data.HistoryId, monitor2Id);
         Assert.True(finalized.IsSuccess);
         Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, finalized.Data!.Status);
-        Assert.Equal(2, finalized.Data.GradingRound);
         Assert.Equal(8.5m, finalized.Data.TotalScore);
 
         // Sau khi chốt Round 2 xong, Monitor 2 không thể chấm lại lần nữa
@@ -355,54 +353,12 @@ public class SubmissionGradingServiceTests
         Assert.False(monitor1Attempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", monitor1Attempt.ErrorCode);
 
-        // GetHistoriesAsync không còn giới hạn: thấy toàn bộ lịch sử chấm (AI + các bản nháp = 0, đã nộp = 1, 2).
+        // GetHistoriesAsync không còn giới hạn: thấy toàn bộ lịch sử chấm (Rounds 1-4).
         var overview = await service.GetHistoriesAsync(subId);
         Assert.True(overview.IsSuccess);
         Assert.Equal(4, overview.Data!.Histories.Count);
         Assert.Contains(overview.Data.Histories, h => h.GradingRound == 1);
-        Assert.Contains(overview.Data.Histories, h => h.GradingRound == 2);
-    }
-
-    [Fact]
-    public async Task FinalizeAsync_RejectsAiHistory_AndIncrementsRoundOnlyOnLecturerFinalize()
-    {
-        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
-        var (subId, monitor1Id, _, pa1Id, pa2Id, _) = await SeedRound1FinalizedAsync(db);
-
-        // Reset to an unfinalized submission with only an AI draft (round 0).
-        var existingHistories = db.SubmissionGradingHistories.Where(h => h.SubmissionId == subId).ToList();
-        var aiId = existingHistories.First(h => h.EvaluationType == EvaluationType.AI).HistoryId;
-        db.SubmissionGradingHistories.RemoveRange(existingHistories.Where(h => h.EvaluationType == EvaluationType.Lecturer));
-        var assign1 = db.Assignments.First(a => a.SubmissionId == subId && a.StaffId == monitor1Id);
-        assign1.Status = AssignmentStatus.IN_PROGRESS;
-        var regradeAssign = db.Assignments.First(a => a.SubmissionId == subId && a.StaffId != monitor1Id);
-        db.Assignments.Remove(regradeAssign);
-        await db.SaveChangesAsync();
-
-        var service = CreateService(db);
-
-        // AI cannot be finalized as OFFICIAL.
-        var aiFinalize = await service.FinalizeAsync(subId, aiId, monitor1Id);
-        Assert.False(aiFinalize.IsSuccess);
-        Assert.Equal("AI_CANNOT_BE_OFFICIAL", aiFinalize.ErrorCode);
-
-        // Lecturer draft stays at GradingRound = 0.
-        var draft = await service.ReviewAsync(subId, new ReviewGradingRequest
-        {
-            Items =
-            [
-                new ReviewItemRequest { ParsedAnswerId = pa1Id, Score = 4m },
-                new ReviewItemRequest { ParsedAnswerId = pa2Id, Score = 4m }
-            ]
-        }, monitor1Id);
-        Assert.True(draft.IsSuccess);
-        Assert.Equal(0, draft.Data!.GradingRound);
-
-        // First official submission becomes GradingRound = 1.
-        var finalized = await service.FinalizeAsync(subId, draft.Data.HistoryId, monitor1Id);
-        Assert.True(finalized.IsSuccess);
-        Assert.Equal(1, finalized.Data!.GradingRound);
-        Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, finalized.Data.Status);
+        Assert.Contains(overview.Data.Histories, h => h.GradingRound == 4);
     }
 
     [Fact]

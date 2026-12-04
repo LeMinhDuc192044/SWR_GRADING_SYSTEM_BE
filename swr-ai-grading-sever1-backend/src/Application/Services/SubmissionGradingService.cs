@@ -177,7 +177,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.AI,
-            GradingRound = 0,
+            GradingRound = await NextRoundAsync(submissionId, ct),
             TotalScore = total,
             GeneralFeedback = aiResult.OverallComment,
             Status = SubmissionGradingHistoryStatus.DRAFT,   // AI results are always DRAFT
@@ -283,7 +283,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = 0,
+            GradingRound = await NextRoundAsync(submissionId, ct),
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback ?? baseHistory?.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -441,7 +441,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = 0,
+            GradingRound = await NextRoundAsync(submissionId, ct),
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -470,8 +470,6 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                 .FirstOrDefaultAsync(h => h.HistoryId == historyId && h.SubmissionId == submissionId, ct);
             if (history is null)
                 return Fail("Grading result not found.", "GRADING_HISTORY_NOT_FOUND");
-            if (history.EvaluationType == EvaluationType.AI)
-                return Fail("AI grading results cannot be finalized as official.", "AI_CANNOT_BE_OFFICIAL");
 
             var allHistories = await _db.SubmissionGradingHistories.AsNoTracking()
                 .Where(h => h.SubmissionId == submissionId)
@@ -507,11 +505,6 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                 if (previousOfficials.Count > 0)
                 {
                     await _unitOfWork.SaveChangesAsync(ct);
-                }
-
-                if (history.GradingRound == 0)
-                {
-                    history.GradingRound = await NextOfficialRoundAsync(submissionId, ct);
                 }
 
                 history.Status = SubmissionGradingHistoryStatus.OFFICIAL;
@@ -569,9 +562,6 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
 
         if (request.Status == SubmissionGradingHistoryStatus.OFFICIAL)
         {
-            if (history.EvaluationType == EvaluationType.AI)
-                return Fail("AI grading results cannot be finalized as official.", "AI_CANNOT_BE_OFFICIAL");
-
             // A submission has a single official grade: asking to set another one is rejected.
             if (history.Status == SubmissionGradingHistoryStatus.OFFICIAL)
                 return Fail("This grading result is already official.", "ALREADY_FINALIZED");
@@ -725,8 +715,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         Assignment Assignment,
         bool IsBlindRegrade,
         int? BaselineRound,
-        DateTime? AppealCutoff = null,
-        DateTime? BaselineCreatedAt = null);
+        DateTime? AppealCutoff = null);
 
     private async Task<GradingCycleContext> ResolveCycleContextAsync(
         Guid submissionId,
@@ -790,18 +779,15 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .ToList();
 
         int? baselineRound = null;
-        DateTime? baselineCreatedAt = null;
         var isCurrentFinalized = currentAssignment.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED;
 
         if (isCurrentFinalized && officials.Count >= 2)
         {
             baselineRound = officials[^2].GradingRound;
-            baselineCreatedAt = officials[^2].CreatedAt;
         }
         else if (!isCurrentFinalized && officials.Count > 0)
         {
             baselineRound = officials[^1].GradingRound;
-            baselineCreatedAt = officials[^1].CreatedAt;
         }
         else
         {
@@ -809,13 +795,10 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                 .Where(h => h.CreatedAt < currentAssignment.AssignedDate)
                 .ToList();
             if (priorHistories.Count > 0)
-            {
                 baselineRound = priorHistories.Max(h => h.GradingRound);
-                baselineCreatedAt = priorHistories.Max(h => h.CreatedAt);
-            }
         }
 
-        return new GradingCycleContext(currentAssignment, IsBlindRegrade: true, BaselineRound: baselineRound, BaselineCreatedAt: baselineCreatedAt);
+        return new GradingCycleContext(currentAssignment, IsBlindRegrade: true, BaselineRound: baselineRound);
     }
 
     private static int ExtractQuestionNumber(string? title)
@@ -844,11 +827,8 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         if (cycle.AppealCutoff.HasValue)
             return history.CreatedAt > cycle.AppealCutoff.Value;
 
-        if (history.GradingRound > 0 && cycle.BaselineRound.HasValue)
+        if (cycle.BaselineRound.HasValue)
             return history.GradingRound > cycle.BaselineRound.Value;
-
-        if (cycle.BaselineCreatedAt.HasValue)
-            return history.CreatedAt > cycle.BaselineCreatedAt.Value;
 
         return history.CreatedAt >= cycle.Assignment.AssignedDate;
     }
@@ -869,11 +849,9 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             h.Status == SubmissionGradingHistoryStatus.OFFICIAL && IsInCurrentCycle(h, cycle));
     }
 
-    private async Task<int> NextOfficialRoundAsync(Guid submissionId, CancellationToken ct)
+    private async Task<int> NextRoundAsync(Guid submissionId, CancellationToken ct)
         => (await _db.SubmissionGradingHistories
-               .Where(h => h.SubmissionId == submissionId
-                           && h.EvaluationType == EvaluationType.Lecturer
-                           && h.GradingRound > 0)
+               .Where(h => h.SubmissionId == submissionId)
                .MaxAsync(h => (int?)h.GradingRound, ct) ?? 0) + 1;
 
     private IQueryable<SubmissionGradingHistory> HistoriesWithDetails()
