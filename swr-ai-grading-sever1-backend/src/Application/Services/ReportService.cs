@@ -953,7 +953,11 @@ public sealed class ReportService : IReportService
             SemesterName = session?.Semester?.Name ?? string.Empty,
             SemesterCode = session?.Semester?.SemesterCode ?? string.Empty,
             OfficialScore = officialHistory.TotalScore ?? officialHistory.Details.Sum(d => d.Score),
-            GradedBy = assignment?.Staff?.FullName ?? string.Empty,
+            GradedBy = !string.IsNullOrWhiteSpace(assignment?.Staff?.FullName)
+                ? assignment.Staff.FullName
+                : officialHistory.EvaluationType == EvaluationType.AI
+                    ? "AI"
+                    : "Giảng viên",
             GradedById = assignment?.StaffId,
             HistoryId = officialHistory.HistoryId,
             GradedAt = officialHistory.CreatedAt,
