@@ -35,12 +35,20 @@ public class ExaminationService : IExaminationService
 
     public async Task<PagedResult<ExaminationDTO>> GetPagedAsync(
         PagedRequest request,
+        Guid? semesterId = null,
         CancellationToken ct = default)
     {
         var examinations = await _repository.GetAllAsync(ct);
 
-        var pagedExaminations = examinations
+        IEnumerable<Examination> query = examinations;
+        if (semesterId.HasValue)
+            query = query.Where(e => e.SemesterId == semesterId.Value);
+
+        var filteredExaminations = query
             .OrderByDescending(e => e.StartDate)
+            .ToList();
+
+        var pagedExaminations = filteredExaminations
             .Skip((request.Page - 1) * request.PageSize)
             .Take(request.PageSize)
             .ToList();
@@ -57,7 +65,7 @@ public class ExaminationService : IExaminationService
         return new PagedResult<ExaminationDTO>
         {
             Items = items,
-            TotalCount = examinations.Count,
+            TotalCount = filteredExaminations.Count,
             Page = request.Page,
             PageSize = request.PageSize
         };
