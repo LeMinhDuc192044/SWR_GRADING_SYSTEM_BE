@@ -19,10 +19,61 @@ public class ExaminationSessionServiceTests
         public Task<int> SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
     }
 
-    private static ExaminationSessionService CreateService(TestDbContext db) => new(
-        db,
-        new TestDbUnitOfWork(db),
-        new Mock<IStudentCodeExcelReader>().Object);
+    private static ExaminationSessionService CreateService(
+        TestDbContext db, IReadOnlyList<StudentCodeRow>? excelRows = null)
+    {
+        var reader = new Mock<IStudentCodeExcelReader>();
+        if (excelRows is not null)
+            reader.Setup(r => r.Read(It.IsAny<Stream>())).Returns(excelRows);
+
+        return new ExaminationSessionService(db, new TestDbUnitOfWork(db), reader.Object);
+    }
+
+    private static Student CreateStudent(string studentCode) => new()
+    {
+        Id = Guid.NewGuid(),
+        StudentCode = studentCode,
+        FullName = $"Student {studentCode}",
+        Email = $"{studentCode}@fpt.edu.vn",
+        Major = "SE",
+        IsActive = true,
+        IsDeleted = false,
+        CreatedDay = DateTime.UtcNow,
+        UpdatedDay = DateTime.UtcNow
+    };
+
+    // Seeds one student enrolled in the examination's semester and one enrolled in another semester.
+    private static async Task<(Guid EnrolledId, Guid OutsideId)> SeedStudentsAsync(
+        TestDbContext db, Guid examinationId)
+    {
+        var semesterId = await db.Examinations
+            .Where(e => e.ExaminationId == examinationId)
+            .Select(e => e.SemesterId)
+            .SingleAsync();
+
+        var otherSemester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SU26",
+            Name = "Semester SU26",
+            StartDate = new DateOnly(2026, 5, 1),
+            EndDate = new DateOnly(2026, 8, 31),
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow,
+            Status = SemesterStatus.Active
+        };
+        var enrolled = CreateStudent("SE180001");
+        var outside = CreateStudent("SE180002");
+
+        db.Semesters.Add(otherSemester);
+        db.Students.AddRange(enrolled, outside);
+        db.StudentSemesters.AddRange(
+            new StudentSemester { StudentId = enrolled.Id, SemesterId = semesterId, StaffId = Guid.NewGuid() },
+            new StudentSemester { StudentId = outside.Id, SemesterId = otherSemester.SemesterId, StaffId = Guid.NewGuid() });
+        await db.SaveChangesAsync();
+
+        return (enrolled.Id, outside.Id);
+    }
 
     // Seeds a semester with one examination that already has a session at 08:00 on 02/11/2026.
     private static async Task<Guid> SeedExaminationAsync(
@@ -150,7 +201,7 @@ public class ExaminationSessionServiceTests
     }
 
     [Fact]
-    public async Task CreateAsync_SameTimeInAnotherExamination_Succeeds()
+    public async Task CreateAsync_SameDayInAnotherExamination_ReturnsDayConflict()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
         await SeedExaminationAsync(db);
@@ -159,7 +210,193 @@ public class ExaminationSessionServiceTests
         var result = await CreateService(db)
             .CreateAsync(otherExaminationId, SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(8, 0)));
 
+        Assert.False(result.IsSuccess);
+        Assert.Equal("SESSION_DAY_CONFLICT", result.ErrorCode);
+        Assert.Contains("SWR PE", result.Error);
+        Assert.Equal(1, await db.ExaminationSessions.CountAsync());
+    }
+
+    [Fact]
+    public async Task CreateAsync_AnotherExaminationOnAnotherDay_Succeeds()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        await SeedExaminationAsync(db);
+        var otherExaminationId = await SeedExaminationAsync(db, "FA27", "SWR RE", withFirstSession: false);
+
+        var result = await CreateService(db)
+            .CreateAsync(otherExaminationId, SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0)));
+
         Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(2, await db.ExaminationSessions.CountAsync());
+    }
+
+    [Fact]
+    public async Task UpdateAsync_MovingSessionOntoAnotherExaminationsDay_ReturnsDayConflict()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        await SeedExaminationAsync(db);
+        var otherExaminationId = await SeedExaminationAsync(db, "FA27", "SWR RE", withFirstSession: false);
+        var service = CreateService(db);
+
+        var created = await service.CreateAsync(
+            otherExaminationId, SessionRequest(new DateOnly(2026, 11, 4), new TimeOnly(8, 0)));
+        Assert.True(created.IsSuccess, $"{created.ErrorCode}: {created.Error}");
+
+        // 02/11/2026 already belongs to the first examination.
+        var result = await service.UpdateAsync(
+            otherExaminationId,
+            created.Data!.ExaminationSessionId,
+            new UpdateExaminationSessionRequest { StartDate = new DateOnly(2026, 11, 2) });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("SESSION_DAY_CONFLICT", result.ErrorCode);
+
+        var stored = await db.ExaminationSessions.SingleAsync(s => s.ExaminationSessionId == created.Data!.ExaminationSessionId);
+        Assert.Equal(new DateOnly(2026, 11, 4), stored.StartDate);
+    }
+
+    [Fact]
+    public async Task CreateAsync_StudentEnrolledInSemester_Succeeds()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, _) = await SeedStudentsAsync(db, examinationId);
+
+        var request = SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(10, 0));
+        request.StudentIds = [enrolledId];
+
+        var result = await CreateService(db).CreateAsync(examinationId, request);
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(new[] { enrolledId }, result.Data!.StudentIds);
+    }
+
+    [Fact]
+    public async Task CreateAsync_StudentNotEnrolledInSemester_ReturnsStudentNotInSemester()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (_, outsideId) = await SeedStudentsAsync(db, examinationId);
+
+        var request = SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(10, 0));
+        request.StudentIds = [outsideId];
+
+        var result = await CreateService(db).CreateAsync(examinationId, request);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("STUDENT_NOT_IN_SEMESTER", result.ErrorCode);
+        Assert.Contains("SE180002", result.Error);
+        Assert.Equal(1, await db.ExaminationSessions.CountAsync());
+        Assert.Empty(await db.StudentExaminationSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AddingStudentOutsideSemester_ReturnsStudentNotInSemester()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, outsideId) = await SeedStudentsAsync(db, examinationId);
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+
+        var result = await CreateService(db).UpdateAsync(
+            examinationId, sessionId, new UpdateExaminationSessionRequest { StudentIds = [enrolledId, outsideId] });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("STUDENT_NOT_IN_SEMESTER", result.ErrorCode);
+        Assert.Empty(await db.StudentExaminationSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task AssignStudentsAsync_StudentNotEnrolledInSemester_ReturnsStudentNotInSemester()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        await SeedStudentsAsync(db, examinationId);
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+
+        var result = await CreateService(db).AssignStudentsAsync(
+            sessionId, new AssignStudentsToExaminationSessionRequest { StudentCodes = ["SE180002"] });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("STUDENT_NOT_IN_SEMESTER", result.ErrorCode);
+        Assert.Contains("SE180002", result.Error);
+        Assert.Empty(await db.StudentExaminationSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task AssignStudentsAsync_EnrolledStudent_AddsStudent()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, _) = await SeedStudentsAsync(db, examinationId);
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+
+        var result = await CreateService(db).AssignStudentsAsync(
+            sessionId, new AssignStudentsToExaminationSessionRequest { StudentCodes = ["SE180001"] });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(1, result.Data!.AddedCount);
+        Assert.Equal(new[] { enrolledId }, result.Data.AddedStudentIds);
+    }
+
+    [Fact]
+    public async Task CreateWithStudentExcelAsync_SkipsStudentOutsideSemester()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        await SeedStudentsAsync(db, examinationId);
+
+        var service = CreateService(db,
+        [
+            new StudentCodeRow(2, "SE180001"),
+            new StudentCodeRow(3, "SE180002")
+        ]);
+
+        var result = await service.CreateWithStudentExcelAsync(
+            examinationId,
+            SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(10, 0)),
+            new MemoryStream());
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(1, result.Data!.ImportedStudents);
+        var error = Assert.Single(result.Data.Errors);
+        Assert.Equal(3, error.Row);
+        Assert.Contains("not enrolled in the semester", error.Message);
+    }
+
+    [Fact]
+    public async Task PreviewWithStudentExcelAsync_ReportsRowsWithoutCreatingSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db, withFirstSession: false);
+        await SeedStudentsAsync(db, examinationId);
+
+        var service = CreateService(db, [
+            new StudentCodeRow(2, "SE180001"),
+            new StudentCodeRow(3, "SE180002"),
+            new StudentCodeRow(4, "SE180001")
+        ]);
+
+        var result = await service.PreviewWithStudentExcelAsync(examinationId, new MemoryStream());
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        var preview = result.Data!;
+        Assert.Equal(examinationId, preview.ExaminationId);
+        Assert.Equal(3, preview.TotalRows);
+
+        var student = Assert.Single(preview.Students);
+        Assert.Equal(2, student.Row);
+        Assert.Equal("SE180001", student.StudentCode);
+        Assert.Equal("Student SE180001", student.FullName);
+
+        Assert.Equal(2, preview.ErrorCount);
+        Assert.Equal(1, preview.ValidStudentCount);
+        Assert.Contains(preview.Errors, e => e.Row == 3 && e.Message.Contains("not enrolled"));
+        Assert.Contains(preview.Errors, e => e.Row == 4 && e.Message.Contains("Duplicate"));
+
+        // A preview writes nothing.
+        Assert.Equal(0, await db.ExaminationSessions.CountAsync());
+        Assert.Equal(0, await db.StudentExaminationSessions.CountAsync());
     }
 
     [Fact]

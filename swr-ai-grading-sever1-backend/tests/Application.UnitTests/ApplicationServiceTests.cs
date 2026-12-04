@@ -317,7 +317,7 @@ public class ApplicationServiceTests
     }
 
     [Fact]
-    public async Task UpdateStatusAsync_ApprovalDraftsAllHistoriesAndReopensGrading()
+    public async Task UpdateStatusAsync_ApprovalDraftsAllHistoriesAsReGradeAndReopensGrading()
     {
         var (db, student, _, submission, examiner) = await SeedAsync();
         var service = new ApplicationService(db);
@@ -330,6 +330,19 @@ public class ApplicationServiceTests
 
         var appId = createResult.Data!.Id;
 
+        // A draft that was never official: approving the appeal must not turn it into a re-grade.
+        db.SubmissionGradingHistories.Add(new SubmissionGradingHistory
+        {
+            HistoryId = Guid.NewGuid(),
+            SubmissionId = submission.SubmissionId,
+            EvaluationType = EvaluationType.AI,
+            GradingRound = 0,
+            TotalScore = 5m,
+            Status = SubmissionGradingHistoryStatus.DRAFT,
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
         var approveResult = await service.UpdateStatusAsync(appId, new UpdateApplicationStatusRequest
         {
             Status = ApplicationStatus.APPROVED
@@ -337,7 +350,8 @@ public class ApplicationServiceTests
 
         Assert.True(approveResult.IsSuccess);
 
-        // No result is official any more: every grading history of the submission is a draft.
+        // No result is official any more: every grading history of the submission becomes a
+        // draft of the re-grade cycle.
         Assert.Null(approveResult.Data!.OfficialScore);
         var histories = await db.SubmissionGradingHistories
             .Where(h => h.SubmissionId == submission.SubmissionId)
@@ -345,8 +359,16 @@ public class ApplicationServiceTests
         Assert.NotEmpty(histories);
         Assert.All(histories, h => Assert.Equal(SubmissionGradingHistoryStatus.DRAFT, h.Status));
 
-        // The paper is back in grading for the re-grade round.
-        Assert.Equal(SubmissionStatus.Grading,
+        // Only the result that was official becomes a re-grade result.
+        var regraded = Assert.Single(histories, h => h.GradingRound == 1);
+        Assert.Equal(EvaluationType.ReGrade, regraded.EvaluationType);
+
+        // The draft keeps the type it was created with.
+        var neverOfficial = Assert.Single(histories, h => h.GradingRound == 0);
+        Assert.Equal(EvaluationType.AI, neverOfficial.EvaluationType);
+
+        // The submission is reopened for the re-grade round.
+        Assert.Equal(SubmissionStatus.ReGrade,
             (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == submission.SubmissionId)).Status);
     }
 

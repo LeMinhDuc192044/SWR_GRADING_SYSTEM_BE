@@ -369,10 +369,10 @@ public sealed class ReportService : IReportService
             .ThenBy(h => h.CreatedAt)
             .ToList();
 
+        // AI results are drafts (round 0), so the latest one is the most recent run, not the highest round.
         var latestAi = histories
             .Where(h => h.EvaluationType == EvaluationType.AI)
-            .OrderByDescending(h => h.GradingRound)
-            .ThenByDescending(h => h.CreatedAt)
+            .OrderByDescending(h => h.CreatedAt)
             .FirstOrDefault();
 
         var lecturerHistories = histories

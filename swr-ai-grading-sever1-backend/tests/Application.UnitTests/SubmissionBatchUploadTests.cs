@@ -328,6 +328,66 @@ public class SubmissionBatchUploadTests
     }
 
     [Fact]
+    public async Task UploadSubmissionsAsync_StudentOutsideSession_ReturnsStudentNotInSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SE189999_Outsider.docx", CreateRealDocxBytes("Bai lam"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, result.Data!.TotalUploaded);
+        Assert.Equal(0, result.Data.TotalSucceeded);
+        Assert.Equal("STUDENT_NOT_IN_SESSION", result.Data.Submissions[0].ErrorCode);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UploadSubmissionsAsync_StudentCodeOnlyInDocxBodyOutsideSession_ReturnsStudentNotInSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var docxBytes = CreateRealDocxBytes("Student Name: Outsider - Roll Number: SE189999\nAnswer 1...");
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("BaiThiCuoiKy.docx", docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0, result.Data!.TotalSucceeded);
+        Assert.Equal("STUDENT_NOT_IN_SESSION", result.Data.Submissions[0].ErrorCode);
+        Assert.Contains("SE189999", result.Data.Submissions[0].ErrorMessage);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UploadSubmissionsAsync_SessionWithoutRoster_RejectsUpload()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db, enrollStudentsInRoom: false);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SE180001.docx", CreateRealDocxBytes("Bai lam"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            examinerId,
+            sessionId);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAM_SESSION_ROSTER_EMPTY", result.ErrorCode);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
     public async Task UploadSubmissionsAsync_ZipSlipPathTraversal_FailsSafelyWithoutCrashing()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
@@ -505,6 +565,68 @@ public class SubmissionBatchUploadTests
         Assert.Contains(result.Data.Submissions, s => s.ErrorCode == "DUPLICATE_STUDENT_FOLDER" && s.FolderName == "SE180002_2");
         Assert.Contains(result.Data.Submissions, s => s.ErrorCode == "STUDENT_NOT_IN_SESSION" && s.StudentCode == "SE189999");
         Assert.Contains(result.Data.Submissions, s => s.ErrorCode == "STUDENT_CODE_NOT_FOUND_IN_NAME" && s.FolderName == "anonymous");
+    }
+
+    [Fact]
+    public async Task UploadSubmissionsAsync_BundleWithSeveralOutsiders_ReportsAllCodesInOneListAndUploadsTheRest()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, sv1, _, _) = await SeedExamRoomAsync(db);
+        db.Students.AddRange(CreateStudent("SE189991", "Outsider 1"), CreateStudent("SE189992", "Outsider 2"));
+        await db.SaveChangesAsync();
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        byte[] Inner(string text) => BuildZip(("BaiLam.docx", CreateRealDocxBytes(text)));
+
+        var bundle = BuildZip(
+            ("SWR302_ROOM_101/SE180001/SE180001.zip", Inner("Bai lam SV1")),
+            ("SWR302_ROOM_101/SE189991/SE189991.zip", Inner("Ngoai phong thi 1")),
+            ("SWR302_ROOM_101/SE189992/SE189992.zip", Inner("Ngoai phong thi 2")));
+
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SWR302_ROOM_101.zip", bundle)],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        // The valid student is still uploaded and both bad codes come back in one entry.
+        Assert.Equal(1, result.Data!.TotalSucceeded);
+        var failure = Assert.Single(result.Data.Submissions.Where(s => !s.IsSuccess));
+        Assert.Equal("STUDENT_NOT_IN_SESSION", failure.ErrorCode);
+        Assert.Contains("SE189991", failure.ErrorMessage);
+        Assert.Contains("SE189992", failure.ErrorMessage);
+        Assert.Equal("SE189991, SE189992", failure.StudentCode);
+        Assert.Equal(sv1.Id, (await db.StudentSubmissions.SingleAsync()).StudentId);
+    }
+
+    [Fact]
+    public async Task UploadSubmissionsAsync_BundleWithSeveralUnknownCodes_ReportsAllCodesInOneList()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, sv1, _, _) = await SeedExamRoomAsync(db);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        byte[] Inner(string text) => BuildZip(("BaiLam.docx", CreateRealDocxBytes(text)));
+
+        var bundle = BuildZip(
+            ("SWR302_ROOM_101/SE180001/SE180001.zip", Inner("Bai lam SV1")),
+            ("SWR302_ROOM_101/SE199991/SE199991.zip", Inner("Khong ton tai 1")),
+            ("SWR302_ROOM_101/SE199992/SE199992.zip", Inner("Khong ton tai 2")));
+
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SWR302_ROOM_101.zip", bundle)],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, result.Data!.TotalSucceeded);
+        var failure = Assert.Single(result.Data.Submissions.Where(s => !s.IsSuccess));
+        Assert.Equal("STUDENT_NOT_FOUND", failure.ErrorCode);
+        Assert.Contains("SE199991", failure.ErrorMessage);
+        Assert.Contains("SE199992", failure.ErrorMessage);
+        Assert.Equal(sv1.Id, (await db.StudentSubmissions.SingleAsync()).StudentId);
     }
 
     [Fact]

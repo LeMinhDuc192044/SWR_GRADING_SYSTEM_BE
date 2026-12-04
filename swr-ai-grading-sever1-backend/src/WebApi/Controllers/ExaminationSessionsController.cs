@@ -136,6 +136,24 @@ public sealed class ExaminationSessionsController : ControllerBase
         return ResultResponse(await _service.CreateWithStudentExcelAsync(examinationId, request, buffer, ct));
     }
 
+    [HttpPost("import/preview")]
+    [Authorize(Roles = "Admin,Examiner")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> PreviewFromExcel(Guid examinationId, IFormFile? file, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
+        if (!Path.GetExtension(file.FileName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(ApiResponse.Failure(400, "Only .xlsx files are supported.", "INVALID_FILE_FORMAT"));
+        if (file.Length > 5 * 1024 * 1024)
+            return BadRequest(ApiResponse.Failure(400, "The Excel file must be between 1 byte and 5 MB.", "FILE_SIZE_LIMIT"));
+
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer, ct);
+
+        return ResultResponse(await _service.PreviewWithStudentExcelAsync(examinationId, buffer, ct));
+    }
+
     private IActionResult ResultResponse<T>(Application.Common.Result<T> result)
     {
         if (result.IsSuccess)

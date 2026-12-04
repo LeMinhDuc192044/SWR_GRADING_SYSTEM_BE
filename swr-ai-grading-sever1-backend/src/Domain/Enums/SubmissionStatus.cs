@@ -14,6 +14,8 @@ public enum SubmissionStatus
     Lecturer_Reviewed = 3,
 
     /// <summary>Đã chốt điểm.</summary>
-    Final = 4
+    Final = 4,
+    /// <summary>Yêu cầu chấm lại.</summary>
+    ReGrade = 5
 }
 

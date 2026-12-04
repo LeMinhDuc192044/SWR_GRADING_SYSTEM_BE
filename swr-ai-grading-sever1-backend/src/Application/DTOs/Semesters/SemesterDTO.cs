@@ -101,8 +101,43 @@ public sealed class SemesterPurgeResultDto
     public List<string> StorageErrors { get; set; } = [];
 }
 
+/// <summary>
+/// A semester with its examinations, and under each examination its sessions.
+/// </summary>
+public sealed class SemesterOverviewDTO
+{
+    public Guid SemesterId { get; set; }
+    public string SemesterCode { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public IReadOnlyList<SemesterOverviewExaminationDTO> Examinations { get; set; } = [];
+}
+
+public sealed class SemesterOverviewExaminationDTO
+{
+    public Guid ExaminationId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public IReadOnlyList<SemesterOverviewSessionDTO> Sessions { get; set; } = [];
+}
+
+public sealed class SemesterOverviewSessionDTO
+{
+    public Guid ExaminationSessionId { get; set; }
+    public string ExaminationCode { get; set; } = string.Empty;
+    public DateOnly StartDate { get; set; }
+    public TimeOnly StartTime { get; set; }
+}
+
 public sealed class StudentSemesterImportResultDto
 {
+    /// <summary>
+    /// True when the call was only a preview: nothing was written, the counts and lists show what
+    /// the import would do.
+    /// </summary>
+    public bool IsPreview { get; set; }
     public int TotalRows { get; set; }
     public int SuccessCount { get; set; }
     public int FailureCount { get; set; }

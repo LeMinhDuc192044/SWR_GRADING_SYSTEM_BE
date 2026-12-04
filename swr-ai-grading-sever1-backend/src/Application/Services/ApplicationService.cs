@@ -261,11 +261,18 @@ public sealed class ApplicationService : IApplicationService
             application.ApprovedAt = application.UpdatedDay;
 
             // The paper is reopened for a re-grade: no result is official any more, every grading
-            // history becomes a draft, and the submission goes back to the grading state.
+            // history becomes a draft re-grade result, and the submission goes into the re-grade state.
             foreach (var history in application.StudentSubmission.SubmissionGradingHistories)
-                history.Status = SubmissionGradingHistoryStatus.DRAFT;
+            {
+                // Only the paper's official result becomes a re-grade result. A draft that was never
+                // official keeps the type it was created with (AI / Lecturer).
+                if (history.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+                    history.EvaluationType = EvaluationType.ReGrade;
 
-            application.StudentSubmission.Status = SubmissionStatus.Grading;
+                history.Status = SubmissionGradingHistoryStatus.DRAFT;
+            }
+
+            application.StudentSubmission.Status = SubmissionStatus.ReGrade;
             application.StudentSubmission.UpdatedDate = application.UpdatedDay;
 
             // The monitor's assignment was GRADED: reopen it so the submission can be re-graded and finalized again.

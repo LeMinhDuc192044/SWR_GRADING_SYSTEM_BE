@@ -66,13 +66,17 @@ public sealed class SubmissionService : ISubmissionService
                 .ToListAsync(ct)
             : [];
 
+        // Only the students on this session's roster can have a submission uploaded for it.
         var students = roomStudentIds.Count > 0
             ? await _db.Students.AsNoTracking()
                 .Where(student => !student.IsDeleted && roomStudentIds.Contains(student.Id))
                 .ToListAsync(ct)
-            : await _db.Students.AsNoTracking()
-                .Where(student => !student.IsDeleted)
-                .ToListAsync(ct);
+            : [];
+
+        if (students.Count == 0)
+            return Result<UploadSubmissionsResultDTO>.Failure(
+                "The examination session has no students. Add students to the session before uploading submissions.",
+                "EXAM_SESSION_ROSTER_EMPTY");
 
         var staff = await _db.Staff.AsNoTracking().FirstOrDefaultAsync(item => item.Id == currentUserId, ct);
         if (staff is null)
@@ -84,7 +88,7 @@ public sealed class SubmissionService : ISubmissionService
         {
             // Exam-session bundle: root folder -> student folders -> one inner archive per student.
             var bundleSummaries = await TryProcessExamSessionBundleAsync(
-                file, session, staff.Id, questions, students, roomStudentIds.Count > 0, ct);
+                file, session, staff.Id, questions, students, ct);
 
             if (bundleSummaries is not null)
             {
@@ -121,7 +125,6 @@ public sealed class SubmissionService : ISubmissionService
         Guid staffId,
         IReadOnlyList<Question> questions,
         IReadOnlyList<Student> students,
-        bool hasRoster,
         CancellationToken ct)
     {
         if (!SubmissionArchive.IsArchiveExtension(Path.GetExtension(file.FileName)))
@@ -211,6 +214,11 @@ public sealed class SubmissionService : ISubmissionService
 
         var processedCodes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        // Codes that cannot be uploaded are collected here and reported once, as a list, after the
+        // whole bundle has been processed, so every valid student is still uploaded.
+        var notInSessionCodes = new List<string>();
+        var notFoundCodes = new List<string>();
+
         foreach (var folder in studentFolders)
         {
             var folderName = folder.Key;
@@ -255,18 +263,10 @@ public sealed class SubmissionService : ISubmissionService
                     var existsInDatabase = await _db.Students.AsNoTracking()
                         .AnyAsync(item => item.StudentCode.ToUpper() == folderCode && !item.IsDeleted, ct);
 
-                    if (existsInDatabase && hasRoster)
-                    {
-                        results.Add(BundleFailure(
-                            file.FileName, folderName, folderCode, "STUDENT_NOT_IN_SESSION",
-                            $"Student code {folderCode} is not in this examination session."));
-                    }
+                    if (existsInDatabase)
+                        AddDistinctCode(notInSessionCodes, folderCode);
                     else
-                    {
-                        results.Add(BundleFailure(
-                            file.FileName, folderName, folderCode, "STUDENT_NOT_FOUND",
-                            $"Student code {folderCode} does not exist."));
-                    }
+                        AddDistinctCode(notFoundCodes, folderCode);
 
                     continue;
                 }
@@ -338,11 +338,32 @@ public sealed class SubmissionService : ISubmissionService
             }
         }
 
+        // A list of every code that could not be uploaded, instead of one entry per student.
+        if (notInSessionCodes.Count > 0)
+        {
+            results.Add(BundleFailure(
+                file.FileName, null, string.Join(", ", notInSessionCodes), "STUDENT_NOT_IN_SESSION",
+                $"Student codes [{string.Join(", ", notInSessionCodes)}] are not in this examination session. The other students in the bundle were still uploaded."));
+        }
+
+        if (notFoundCodes.Count > 0)
+        {
+            results.Add(BundleFailure(
+                file.FileName, null, string.Join(", ", notFoundCodes), "STUDENT_NOT_FOUND",
+                $"Student codes [{string.Join(", ", notFoundCodes)}] do not exist. The other students in the bundle were still uploaded."));
+        }
+
         return results;
     }
 
+    private static void AddDistinctCode(List<string> codes, string code)
+    {
+        if (!codes.Contains(code, StringComparer.OrdinalIgnoreCase))
+            codes.Add(code);
+    }
+
     private static UploadedSubmissionSummaryDTO BundleFailure(
-        string fileName, string folderName, string? studentCode, string errorCode, string message) => new()
+        string fileName, string? folderName, string? studentCode, string errorCode, string message) => new()
     {
         SubmissionFile = string.IsNullOrWhiteSpace(folderName) ? fileName : $"{fileName}/{folderName}",
         FolderName = folderName,
@@ -463,6 +484,19 @@ public sealed class SubmissionService : ISubmissionService
         try
         {
             var content = package.Content;
+
+            // The file must name a student who is on this examination session's roster, even when
+            // that code belongs to an existing student of the database.
+            var outsideSessionCode = await FindStudentCodeOutsideSessionAsync(package.StudentHints, content, students, ct);
+            if (outsideSessionCode is not null)
+            {
+                summary.IsSuccess = false;
+                summary.ErrorCode = "STUDENT_NOT_IN_SESSION";
+                summary.StudentCode = outsideSessionCode;
+                summary.ErrorMessage = $"Student code {outsideSessionCode} is not in this examination session.";
+                return summary;
+            }
+
             var student = ResolveStudent(package.StudentHints, content, students, package.DisplayFileName);
 
             var existing = await _db.StudentSubmissions
@@ -828,12 +862,15 @@ public sealed class SubmissionService : ISubmissionService
                 continue;
 
             var isAi = history.EvaluationType == EvaluationType.AI;
+            var isRegrade = history.EvaluationType == EvaluationType.ReGrade;
             timeline.Add(new SubmissionHistoryTimelineEventDto
             {
-                Stage = isAi ? "AIGrading" : (history.GradingRound == 1 ? "LecturerGrading" : "Regrading"),
+                Stage = isAi ? "AIGrading" : (history.GradingRound == 1 && !isRegrade ? "LecturerGrading" : "Regrading"),
                 Title = isAi
                     ? $"AI chấm điểm vòng {history.GradingRound} (Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})"
-                    : $"Giảng viên chấm vòng {history.GradingRound} ({(isOfficial ? "Chính thức" : "Nháp")}, Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})",
+                    : isRegrade
+                        ? $"Chấm lại vòng {history.GradingRound} ({(isOfficial ? "Chính thức" : "Nháp")}, Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})"
+                        : $"Giảng viên chấm vòng {history.GradingRound} ({(isOfficial ? "Chính thức" : "Nháp")}, Điểm: {history.TotalScore?.ToString("G29", CultureInfo.InvariantCulture)})",
                 Timestamp = history.CreatedAt,
                 IsCompleted = true
             });
@@ -867,6 +904,41 @@ public sealed class SubmissionService : ISubmissionService
             .OrderByDescending(item => item.StartDate)
             .ThenByDescending(item => item.StartTime)
             .FirstOrDefaultAsync(ct);
+    }
+
+    // Returns the code of an existing student named by the file who is not on the session roster,
+    // so the upload is rejected with a clear reason instead of a generic "cannot determine student".
+    private async Task<string?> FindStudentCodeOutsideSessionAsync(
+        IReadOnlyList<string> hints,
+        SubmissionArchive.Content content,
+        IReadOnlyList<Student> sessionStudents,
+        CancellationToken ct)
+    {
+        var texts = new List<string>(hints);
+        var docxPlainText = SubmissionArchive.TryExtractDocxPlainText(content.WordDocument);
+        if (!string.IsNullOrWhiteSpace(docxPlainText))
+            texts.Add(docxPlainText);
+
+        var candidateCodes = texts
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .SelectMany(text => Regex.Matches(text, @"[A-Za-z]{2}\d{5,8}", RegexOptions.IgnoreCase)
+                .Select(match => match.Value.ToUpperInvariant()))
+            .Distinct()
+            .ToList();
+
+        if (candidateCodes.Count == 0)
+            return null;
+
+        var rosterCodes = sessionStudents
+            .Select(student => student.StudentCode.ToUpperInvariant())
+            .ToHashSet();
+
+        var existingCodes = await _db.Students.AsNoTracking()
+            .Where(student => !student.IsDeleted && candidateCodes.Contains(student.StudentCode.ToUpper()))
+            .Select(student => student.StudentCode)
+            .ToListAsync(ct);
+
+        return existingCodes.FirstOrDefault(code => !rosterCodes.Contains(code.ToUpperInvariant()));
     }
 
     private static Student ResolveStudent(

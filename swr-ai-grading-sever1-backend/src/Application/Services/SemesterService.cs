@@ -85,6 +85,46 @@ public class SemesterService : ISemesterService
 		};
 	}
 
+	// Every semester with its examinations and, under each examination, its sessions.
+	public async Task<IReadOnlyList<SemesterOverviewDTO>> GetWithExaminationsAsync(CancellationToken ct = default)
+	{
+		return await _dbContext.Semesters
+			.AsNoTracking()
+			.OrderByDescending(s => s.StartDate)
+			.ThenBy(s => s.SemesterCode)
+			.Select(s => new SemesterOverviewDTO
+			{
+				SemesterId = s.SemesterId,
+				SemesterCode = s.SemesterCode,
+				Name = s.Name,
+				StartDate = s.StartDate,
+				EndDate = s.EndDate,
+				Examinations = s.Examinations
+					.OrderBy(e => e.StartDate)
+					.ThenBy(e => e.Name)
+					.Select(e => new SemesterOverviewExaminationDTO
+					{
+						ExaminationId = e.ExaminationId,
+						Name = e.Name,
+						StartDate = e.StartDate,
+						EndDate = e.EndDate,
+						Sessions = e.StudentExaminations
+							.OrderBy(es => es.StartDate)
+							.ThenBy(es => es.StartTime)
+							.Select(es => new SemesterOverviewSessionDTO
+							{
+								ExaminationSessionId = es.ExaminationSessionId,
+								ExaminationCode = es.ExaminationCode,
+								StartDate = es.StartDate,
+								StartTime = es.StartTime
+							})
+							.ToList()
+					})
+					.ToList()
+			})
+			.ToListAsync(ct);
+	}
+
 	public async Task<Result<SemesterDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default)
 	{
 		var semester = await _repository.GetByIdAsync(id, ct);
@@ -440,22 +480,51 @@ public class SemesterService : ISemesterService
 		if (await _repository.GetByIdAsync(semesterId, ct) is null)
 			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
 
+		var parsed = ParseStudentWorkbook(fileStream);
+		if (!parsed.IsSuccess)
+			return Result<StudentSemesterImportResultDto>.Failure(parsed.Error!, parsed.ErrorCode);
+
+		var result = new StudentSemesterImportResultDto { TotalRows = parsed.Data!.TotalRows };
+		var importResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result);
+		if (!importResult.IsSuccess) return importResult;
+
+		return Result<StudentSemesterImportResultDto>.Success(importResult.Data!);
+	}
+
+	// Dry run: the same parsing and row validation as the import, but nothing is written.
+	public async Task<Result<StudentSemesterImportResultDto>> PreviewStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default)
+	{
+		if (await _repository.GetByIdAsync(semesterId, ct) is null)
+			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
+
+		var parsed = ParseStudentWorkbook(fileStream);
+		if (!parsed.IsSuccess)
+			return Result<StudentSemesterImportResultDto>.Failure(parsed.Error!, parsed.ErrorCode);
+
+		var result = new StudentSemesterImportResultDto { TotalRows = parsed.Data!.TotalRows, IsPreview = true };
+		var previewResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result, preview: true);
+		if (!previewResult.IsSuccess) return previewResult;
+
+		return Result<StudentSemesterImportResultDto>.Success(previewResult.Data!);
+	}
+
+	// Reads and shapes the workbook; shared by the import and its preview.
+	private static Result<(int TotalRows, List<(int Row, AddStudentToSemesterRequest Request)> Rows)> ParseStudentWorkbook(Stream fileStream)
+	{
 		try
 		{
 			using var workbook = new XLWorkbook(fileStream);
 			var worksheet = workbook.Worksheets.FirstOrDefault();
 			if (worksheet is null)
-				return Result<StudentSemesterImportResultDto>.Failure("Excel file has no worksheet.", "EXCEL_EMPTY");
+				return Result<(int TotalRows, List<(int Row, AddStudentToSemesterRequest Request)> Rows)>.Failure("Excel file has no worksheet.", "EXCEL_EMPTY");
 
 			var headers = GetHeaderMap(worksheet);
 			if (!headers.ContainsKey("studentCode") || !headers.ContainsKey("staffCode"))
-				return Result<StudentSemesterImportResultDto>.Failure(
+				return Result<(int TotalRows, List<(int Row, AddStudentToSemesterRequest Request)> Rows)>.Failure(
 					"Invalid Excel template. Download and use the semester import template with Student Code and Staff Code columns.",
 					"INVALID_EXCEL_TEMPLATE");
 
 			var lastRow = worksheet.LastRowUsed()?.RowNumber() ?? 1;
-			var result = new StudentSemesterImportResultDto { TotalRows = Math.Max(0, lastRow - 1) };
-
 			var rows = new List<(int Row, AddStudentToSemesterRequest Request)>();
 			for (var row = 2; row <= lastRow; row++)
 			{
@@ -471,14 +540,11 @@ public class SemesterService : ISemesterService
 				}));
 			}
 
-			var importResult = await EnrollAsync(semesterId, rows, ct, result);
-			if (!importResult.IsSuccess) return importResult;
-
-			return Result<StudentSemesterImportResultDto>.Success(importResult.Data!);
+			return Result<(int TotalRows, List<(int Row, AddStudentToSemesterRequest Request)> Rows)>.Success((Math.Max(0, lastRow - 1), rows));
 		}
 		catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
 		{
-			return Result<StudentSemesterImportResultDto>.Failure("The uploaded file is not a valid Excel workbook.", "INVALID_EXCEL_FILE");
+			return Result<(int TotalRows, List<(int Row, AddStudentToSemesterRequest Request)> Rows)>.Failure("The uploaded file is not a valid Excel workbook.", "INVALID_EXCEL_FILE");
 		}
 	}
 
@@ -486,7 +552,8 @@ public class SemesterService : ISemesterService
 		Guid semesterId,
 		IReadOnlyList<(int Row, AddStudentToSemesterRequest Request)> rows,
 		CancellationToken ct,
-		StudentSemesterImportResultDto? result = null)
+		StudentSemesterImportResultDto? result = null,
+		bool preview = false)
 	{
 		if (await _repository.GetByIdAsync(semesterId, ct) is null)
 			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
@@ -519,15 +586,16 @@ public class SemesterService : ISemesterService
 				continue;
 			}
 
-			await ResolveAndEnrollAsync(semesterId, studentCode, staffCode, row, result, ct);
+			await ResolveAndEnrollAsync(semesterId, studentCode, staffCode, row, result, ct, preview);
 		}
 
-		await _unitOfWork.SaveChangesAsync(ct);
+		if (!preview)
+			await _unitOfWork.SaveChangesAsync(ct);
 		return Result<StudentSemesterImportResultDto>.Success(result);
 	}
 
 	// Existing records only: this links a student to the semester with a monitor, nothing is created.
-	private async Task ResolveAndEnrollAsync(Guid semesterId, string studentCode, string staffCode, int row, StudentSemesterImportResultDto result, CancellationToken ct)
+	private async Task ResolveAndEnrollAsync(Guid semesterId, string studentCode, string staffCode, int row, StudentSemesterImportResultDto result, CancellationToken ct, bool preview)
 	{
 		var student = await _dbContext.Students.FirstOrDefaultAsync(s => s.StudentCode == studentCode && !s.IsDeleted, ct);
 		if (student is null)
@@ -550,7 +618,9 @@ public class SemesterService : ISemesterService
 			return;
 		}
 
-		_dbContext.StudentSemesters.Add(new StudentSemester { StudentId = student.Id, SemesterId = semesterId, StaffId = monitor.Id });
+		// A preview reports the row as importable without touching the database.
+		if (!preview)
+			_dbContext.StudentSemesters.Add(new StudentSemester { StudentId = student.Id, SemesterId = semesterId, StaffId = monitor.Id });
 		result.SuccessCount++;
 		result.ImportedStudents.Add(new StudentSemesterDTO
 		{

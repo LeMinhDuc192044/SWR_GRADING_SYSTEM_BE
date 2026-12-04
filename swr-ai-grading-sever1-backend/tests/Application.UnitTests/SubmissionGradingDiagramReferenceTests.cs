@@ -169,6 +169,8 @@ public class SubmissionGradingDiagramReferenceTests
         var result = await service.GradeWithAiAsync(seed.SubmissionId, seed.MonitorId);
 
         Assert.True(result.IsSuccess, result.Error);
+        // AI grading only produces a draft: the round stays 0 until a result is made official.
+        Assert.Equal(0, result.Data!.GradingRound);
         Assert.NotNull(sentPairs);
         var pair = Assert.Single(sentPairs!);
 

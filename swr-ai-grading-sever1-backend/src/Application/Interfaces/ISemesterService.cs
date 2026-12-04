@@ -6,6 +6,7 @@ namespace Application.Interfaces;
 public interface ISemesterService
 {
     Task<PagedResult<SemesterDTO>> GetPagedAsync(PagedRequest request, string? sortBy = null, string? sortOrder = null, CancellationToken ct = default);
+    Task<IReadOnlyList<SemesterOverviewDTO>> GetWithExaminationsAsync(CancellationToken ct = default);
     Task<Result<SemesterDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<Result<SemesterDTO>> CreateAsync(CreateSemesterRequest request, CancellationToken ct = default);
     Task<Result<SemesterDTO>> UpdateAsync(Guid id, UpdateSemesterRequest request, CancellationToken ct = default);
@@ -14,5 +15,6 @@ public interface ISemesterService
     Task<Result<SemesterPurgeResultDto>> PurgeAsync(Guid id, CancellationToken ct = default);
     Task<Result<StudentSemesterImportResultDto>> AddStudentsAsync(Guid semesterId, IReadOnlyList<AddStudentToSemesterRequest> requests, CancellationToken ct = default);
     Task<Result<StudentSemesterImportResultDto>> ImportStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default);
+    Task<Result<StudentSemesterImportResultDto>> PreviewStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default);
     byte[] GenerateStudentImportTemplate();
 }

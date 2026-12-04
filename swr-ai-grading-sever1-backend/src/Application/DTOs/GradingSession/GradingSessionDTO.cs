@@ -13,6 +13,8 @@ public sealed class GradingSessionDTO
     public DateOnly UpdatedDate { get; set; }
     public DateOnly? Deadline { get; set; }
     public int NumberSubmissions { get; set; }
+    /// <summary>Submissions of the examination session that no assignment of this grading session covers yet.</summary>
+    public int UnassignedSubmissions { get; set; }
 }
 
 public sealed class CreateGradingSessionRequest

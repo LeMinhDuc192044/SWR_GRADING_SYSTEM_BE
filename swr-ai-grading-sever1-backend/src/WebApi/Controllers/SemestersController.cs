@@ -26,6 +26,12 @@ public class SemestersController : ControllerBase
         CancellationToken ct)
         => Ok(ApiResponse.Success(await _service.GetPagedAsync(request, sortBy, sortOrder, ct)));
 
+    // Every semester with its examinations and, under each examination, its sessions.
+    [HttpGet("with-examinations")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    public async Task<IActionResult> GetWithExaminations(CancellationToken ct)
+        => Ok(ApiResponse.Success(await _service.GetWithExaminationsAsync(ct)));
+
     [HttpGet("{id:guid}")]
     [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
@@ -35,7 +41,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Create(
         [FromBody] CreateSemesterRequest request,
         CancellationToken ct)
@@ -50,7 +56,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateSemesterRequest request,
@@ -67,7 +73,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         var result = await _service.DeleteAsync(id, ct);
@@ -84,7 +90,7 @@ public class SemestersController : ControllerBase
     // enrolment created under the semester, plus the paper sets connected to those
     // examinations and sessions and the semester itself.
     [HttpDelete("{semesterId:guid}/purge")]
-    [Authorize(Roles = "Admin,Manager")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Purge(Guid semesterId, CancellationToken ct)
     {
         var result = await _service.PurgeAsync(semesterId, ct);
@@ -96,7 +102,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPatch("{id:guid}/status")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> UpdateStatus(
         Guid id,
         [FromBody] UpdateSemesterStatusRequest request,
@@ -111,7 +117,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost("{id:guid}/students")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> AddStudents(
         Guid id,
         [FromBody] List<AddStudentToSemesterRequest> requests,
@@ -126,7 +132,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpGet("students/import-template")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public IActionResult DownloadStudentImportTemplate()
     {
         var content = _service.GenerateStudentImportTemplate();
@@ -137,7 +143,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost("{id:guid}/students/import-excel")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> ImportStudents(Guid id, IFormFile? file, CancellationToken ct)
     {
@@ -156,6 +162,34 @@ public class SemestersController : ControllerBase
         stream.Position = 0;
 
         var result = await _service.ImportStudentsFromExcelAsync(id, stream, ct);
+        if (!result.IsSuccess)
+            return result.ErrorCode == "SEMESTER_NOT_FOUND"
+                ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+                : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+
+        return Ok(ApiResponse.Success(result.Data));
+    }
+
+    [HttpPost("{id:guid}/students/import-excel/preview")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> PreviewImportStudents(Guid id, IFormFile? file, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
+
+        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (extension != ".xlsx" && extension != ".xls")
+            return BadRequest(ApiResponse.Failure(400, "Only .xlsx or .xls files are supported.", "INVALID_FILE_FORMAT"));
+
+        if (file.Length > 10 * 1024 * 1024)
+            return BadRequest(ApiResponse.Failure(400, "The file size must not exceed 10 MB.", "FILE_SIZE_LIMIT"));
+
+        await using var stream = new MemoryStream();
+        await file.CopyToAsync(stream, ct);
+        stream.Position = 0;
+
+        var result = await _service.PreviewStudentsFromExcelAsync(id, stream, ct);
         if (!result.IsSuccess)
             return result.ErrorCode == "SEMESTER_NOT_FOUND"
                 ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
