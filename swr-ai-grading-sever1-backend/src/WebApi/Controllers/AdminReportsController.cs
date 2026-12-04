@@ -56,18 +56,35 @@ public sealed class AdminReportsController : ControllerBase
 
     /// <summary>
     /// GET /api/admin/reports/examinations/{examId}/export
-    /// Xuất toàn bộ bảng điểm của kỳ thi ra file Excel (.xlsx) để nộp phòng Đào tạo.
+    /// Xuất bảng điểm của kỳ thi ra file Excel (.xlsx) để nộp phòng Đào tạo.
+    /// Hỗ trợ lọc theo ca thi (examinationSessionId), chỉ lấy bài đã chốt điểm (onlyFinalized), sắp xếp (sortBy, sortOrder) và giới hạn số dòng (limit).
     /// </summary>
     [HttpGet("examinations/{examId:guid}/export")]
-    public async Task<IActionResult> ExportScores(Guid examId, CancellationToken ct)
+    public async Task<IActionResult> ExportScores(
+        Guid examId,
+        [FromQuery] Guid? examinationSessionId,
+        [FromQuery] bool onlyFinalized = false,
+        [FromQuery] string? sortBy = null,
+        [FromQuery] string? sortOrder = null,
+        [FromQuery] int? limit = null,
+        CancellationToken ct = default)
     {
-        var result = await _reportService.ExportExaminationScoresAsync(examId, ct);
+        var options = new Application.DTOs.Reports.ExportExaminationScoresOptions
+        {
+            ExaminationSessionId = examinationSessionId,
+            OnlyFinalized = onlyFinalized,
+            SortBy = sortBy,
+            SortOrder = sortOrder,
+            Limit = limit
+        };
+
+        var result = await _reportService.ExportExaminationScoresAsync(examId, options, ct);
         if (result.IsSuccess && result.Data is not null)
         {
             return File(result.Data.FileBytes, result.Data.ContentType, result.Data.FileName);
         }
 
-        if (result.ErrorCode == "EXAM_NOT_FOUND")
+        if (result.ErrorCode is "EXAM_NOT_FOUND" or "EXAM_SESSION_NOT_FOUND")
             return NotFound(ApiResponse.Failure(404, result.Error!));
 
         return BadRequest(ApiResponse.Failure(400, result.Error!));

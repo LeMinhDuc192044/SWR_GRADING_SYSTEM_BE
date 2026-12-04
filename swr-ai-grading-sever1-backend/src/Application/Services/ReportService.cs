@@ -87,15 +87,27 @@ public sealed class ReportService : IReportService
         });
     }
 
-    public async Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
+    public Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
         Guid examinationId,
         CancellationToken ct = default)
+        => ExportExaminationScoresAsync(examinationId, new ExportExaminationScoresOptions(), ct);
+
+    public async Task<Result<ExportReportFileDto>> ExportExaminationScoresAsync(
+        Guid examinationId,
+        ExportExaminationScoresOptions options,
+        CancellationToken ct = default)
     {
-        var context = await LoadReportContextAsync(examinationId, ct);
+        options ??= new ExportExaminationScoresOptions();
+        if (options.Limit is <= 0)
+            return Result<ExportReportFileDto>.Failure("Limit must be greater than 0.", "INVALID_LIMIT");
+
+        var context = await LoadReportContextAsync(examinationId, options.ExaminationSessionId, ct);
         if (context is null)
             return Result<ExportReportFileDto>.Failure("Examination not found.", "EXAM_NOT_FOUND");
+        if (options.ExaminationSessionId.HasValue && context.ExamSessions.Count == 0)
+            return Result<ExportReportFileDto>.Failure("Examination session not found in this examination.", "EXAM_SESSION_NOT_FOUND");
 
-        var rows = BuildExportRows(context);
+        var rows = ApplyExportOptions(BuildExportRows(context), options);
         var finalizedScores = rows
             .Where(r => r.FinalOfficialScore.HasValue)
             .Select(r => r.FinalOfficialScore!.Value)
@@ -124,7 +136,13 @@ public sealed class ReportService : IReportService
         });
     }
 
-    private async Task<ExaminationReportContext?> LoadReportContextAsync(Guid examinationId, CancellationToken ct)
+    private Task<ExaminationReportContext?> LoadReportContextAsync(Guid examinationId, CancellationToken ct)
+        => LoadReportContextAsync(examinationId, null, ct);
+
+    private async Task<ExaminationReportContext?> LoadReportContextAsync(
+        Guid examinationId,
+        Guid? examinationSessionId,
+        CancellationToken ct)
     {
         var examination = await _db.Examinations
             .AsNoTracking()
@@ -134,9 +152,14 @@ public sealed class ReportService : IReportService
         if (examination is null)
             return null;
 
-        var examSessions = await _db.ExaminationSessions
+        var sessionQuery = _db.ExaminationSessions
             .AsNoTracking()
-            .Where(es => es.ExaminationId == examinationId)
+            .Where(es => es.ExaminationId == examinationId);
+
+        if (examinationSessionId.HasValue)
+            sessionQuery = sessionQuery.Where(es => es.ExaminationSessionId == examinationSessionId.Value);
+
+        var examSessions = await sessionQuery
             .OrderBy(es => es.StartDate)
             .ThenBy(es => es.StartTime)
             .ThenBy(es => es.ExaminationCode)
@@ -235,10 +258,66 @@ public sealed class ReportService : IReportService
             rows.Add(CreateRow(submission.Student, session, submission, application));
         }
 
-        return rows
+        var sorted = rows
             .OrderBy(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        return sorted;
+    }
+
+    private static List<GradeReportRow> ApplyExportOptions(
+        List<GradeReportRow> rows,
+        ExportExaminationScoresOptions options)
+    {
+        IEnumerable<GradeReportRow> query = rows;
+
+        if (options.OnlyFinalized)
+            query = query.Where(r => r.FinalOfficialScore.HasValue);
+
+        var isDesc = string.Equals(options.SortOrder, "desc", StringComparison.OrdinalIgnoreCase);
+
+        query = (options.SortBy?.Trim().ToLowerInvariant()) switch
+        {
+            "studentcode" => isDesc
+                ? query.OrderByDescending(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "fullname" or "studentname" => isDesc
+                ? query.OrderByDescending(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "finalscore" or "score" => isDesc
+                ? query.OrderByDescending(r => r.FinalOfficialScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.FinalOfficialScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "aiscore" => isDesc
+                ? query.OrderByDescending(r => r.AiScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.AiScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "round1score" => isDesc
+                ? query.OrderByDescending(r => r.Round1Score ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.Round1Score ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            "regradescore" => isDesc
+                ? query.OrderByDescending(r => r.RegradeScore ?? -1m)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.RegradeScore ?? decimal.MaxValue)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase),
+            _ => isDesc
+                ? query.OrderByDescending(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
+                    .ThenByDescending(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+                : query.OrderBy(r => r.SessionCode, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(r => r.StudentCode, StringComparer.OrdinalIgnoreCase)
+        };
+
+        if (options.Limit is > 0)
+            query = query.Take(options.Limit.Value);
+
+        return query.ToList();
     }
 
     private static GradeReportRow CreateRow(

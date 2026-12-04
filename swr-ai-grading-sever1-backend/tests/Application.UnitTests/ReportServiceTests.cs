@@ -221,6 +221,34 @@ public class ReportServiceTests
 
         Assert.Equal("SE180003", sheet.Cell(8, 2).GetString());
         Assert.Equal("Chưa nộp bài", sheet.Cell(8, 5).GetString());
+
+        // Filter only finalized, sort by finalScore desc, limit 1 -> only SE180001 (8.5)
+        var filteredExport = await service.ExportExaminationScoresAsync(examId, new ExportExaminationScoresOptions
+        {
+            OnlyFinalized = true,
+            SortBy = "finalScore",
+            SortOrder = "desc",
+            Limit = 1
+        });
+        Assert.True(filteredExport.IsSuccess);
+        using var ms2 = new MemoryStream(filteredExport.Data!.FileBytes);
+        using var wb2 = new XLWorkbook(ms2);
+        var sheet2 = wb2.Worksheet("BangDiem");
+        Assert.Equal("SE180001", sheet2.Cell(6, 2).GetString());
+        Assert.True(string.IsNullOrWhiteSpace(sheet2.Cell(7, 2).GetString()));
+
+        // Invalid limit
+        var invalidLimit = await service.ExportExaminationScoresAsync(examId, new ExportExaminationScoresOptions { Limit = 0 });
+        Assert.False(invalidLimit.IsSuccess);
+        Assert.Equal("INVALID_LIMIT", invalidLimit.ErrorCode);
+
+        // Non-existent session in exam
+        var missingSession = await service.ExportExaminationScoresAsync(examId, new ExportExaminationScoresOptions
+        {
+            ExaminationSessionId = Guid.NewGuid()
+        });
+        Assert.False(missingSession.IsSuccess);
+        Assert.Equal("EXAM_SESSION_NOT_FOUND", missingSession.ErrorCode);
     }
 
     private static async Task<Guid> SeedBaseExamAsync(TestDbContext db)
