@@ -94,9 +94,11 @@ public class SemesterOverviewTests
             new Mock<IUnitOfWork>().Object,
             new Mock<ISupabaseStorage>().Object);
 
-        var semesters = await service.GetWithExaminationsAsync();
+        var result = await service.GetWithExaminationsAsync(new Application.Common.PagedRequest());
+        var semesters = result.Items;
 
         Assert.Equal(2, semesters.Count);
+        Assert.Equal(2, result.TotalCount);
 
         // Newest semester first; the empty one is still returned.
         Assert.Equal(later.SemesterId, semesters[0].SemesterId);
@@ -125,5 +127,14 @@ public class SemesterOverviewTests
         Assert.Equal(new DateOnly(2026, 11, 10), second.Sessions[0].StartDate);
         Assert.Equal("SWR-AFTERNOON", second.Sessions[1].ExaminationCode);
         Assert.Equal(new TimeOnly(13, 30), second.Sessions[1].StartTime);
+
+        var secondPage = await service.GetWithExaminationsAsync(
+            new Application.Common.PagedRequest { Page = 2, PageSize = 1 });
+        Assert.Equal(2, secondPage.TotalCount);
+        Assert.Equal(2, secondPage.Page);
+        Assert.Equal(1, secondPage.PageSize);
+        Assert.Single(secondPage.Items);
+        Assert.Equal("FA26", secondPage.Items[0].SemesterCode);
+        Assert.Equal(2, secondPage.Items[0].Examinations.Count);
     }
 }

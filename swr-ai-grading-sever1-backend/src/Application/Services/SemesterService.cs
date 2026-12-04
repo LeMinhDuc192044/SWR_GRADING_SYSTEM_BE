@@ -86,12 +86,18 @@ public class SemesterService : ISemesterService
 	}
 
 	// Every semester with its examinations and, under each examination, its sessions.
-	public async Task<IReadOnlyList<SemesterOverviewDTO>> GetWithExaminationsAsync(CancellationToken ct = default)
+	public async Task<PagedResult<SemesterOverviewDTO>> GetWithExaminationsAsync(
+		PagedRequest request,
+		CancellationToken ct = default)
 	{
-		return await _dbContext.Semesters
+		var semesters = _dbContext.Semesters
 			.AsNoTracking()
 			.OrderByDescending(s => s.StartDate)
-			.ThenBy(s => s.SemesterCode)
+			.ThenBy(s => s.SemesterCode);
+		var totalCount = await semesters.CountAsync(ct);
+		var items = await semesters
+			.Skip((request.Page - 1) * request.PageSize)
+			.Take(request.PageSize)
 			.Select(s => new SemesterOverviewDTO
 			{
 				SemesterId = s.SemesterId,
@@ -123,6 +129,14 @@ public class SemesterService : ISemesterService
 					.ToList()
 			})
 			.ToListAsync(ct);
+
+		return new PagedResult<SemesterOverviewDTO>
+		{
+			Items = items,
+			TotalCount = totalCount,
+			Page = request.Page,
+			PageSize = request.PageSize
+		};
 	}
 
 	public async Task<Result<SemesterDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default)
