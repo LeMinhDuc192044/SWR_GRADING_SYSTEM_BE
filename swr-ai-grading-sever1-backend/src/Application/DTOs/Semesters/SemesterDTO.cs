@@ -103,6 +103,11 @@ public sealed class SemesterPurgeResultDto
 
 public sealed class StudentSemesterImportResultDto
 {
+    /// <summary>
+    /// True when the call was only a preview: nothing was written, the counts and lists show what
+    /// the import would do.
+    /// </summary>
+    public bool IsPreview { get; set; }
     public int TotalRows { get; set; }
     public int SuccessCount { get; set; }
     public int FailureCount { get; set; }

@@ -59,6 +59,11 @@
             if (request.StartDate < examination.StartDate || request.StartDate > examination.EndDate)
                 return Result<ExaminationSessionDTO>.Failure("Session date must be within the examination dates.", "SESSION_DATE_OUT_OF_EXAMINATION");
 
+            if (await FindExaminationSharingDateAsync(examinationId, request.StartDate, ct) is { } otherExamination)
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Another examination ('{otherExamination}') already has a session on {request.StartDate:yyyy-MM-dd}. Sessions on the same day must belong to the same examination.",
+                    "SESSION_DAY_CONFLICT");
+
             if (await HasSessionTooCloseAsync(examinationId, request.StartDate, request.StartTime, null, ct))
                 return Result<ExaminationSessionDTO>.Failure(
                     $"Another session starts less than {MinimumSessionGapMinutes} minutes apart on the same day.",
@@ -82,6 +87,11 @@
                 if (!await _db.Students.AnyAsync(s => s.Id == studentId && !s.IsDeleted, ct))
                     return Result<ExaminationSessionDTO>.Failure("Student not found.", "STUDENT_NOT_FOUND");
             }
+
+            if (await FindStudentsOutsideSemesterAsync(studentIds, examination.SemesterId, ct) is { Count: > 0 } outsideSemester)
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Every student must be enrolled in the semester of the examination. Not enrolled: {await DescribeStudentsAsync(outsideSemester, ct)}.",
+                    "STUDENT_NOT_IN_SEMESTER");
 
             var session = new ExaminationSession
             {
@@ -114,6 +124,47 @@
         public async Task<Result<ExaminationSessionImportResultDTO>> CreateWithStudentExcelAsync(
             Guid examinationId, CreateExaminationSessionRequest request, Stream excelStream, CancellationToken ct = default)
         {
+            var resolved = await ResolveStudentCodesAsync(examinationId, excelStream, ct);
+            if (!resolved.IsSuccess)
+                return Result<ExaminationSessionImportResultDTO>.Failure(resolved.Error!, resolved.ErrorCode);
+
+            // Create the session with the valid students (existing validation applies).
+            request.StudentIds = resolved.Data!.StudentIds;
+            var created = await CreateAsync(examinationId, request, ct);
+            if (!created.IsSuccess)
+                return Result<ExaminationSessionImportResultDTO>.Failure(created.Error!, created.ErrorCode);
+
+            return Result<ExaminationSessionImportResultDTO>.Success(new ExaminationSessionImportResultDTO
+            {
+                Session = created.Data!,
+                TotalRows = resolved.Data.TotalRows,
+                ImportedStudents = resolved.Data.StudentIds.Count,
+                Errors = resolved.Data.Errors.OrderBy(e => e.Row).ToList()
+            });
+        }
+
+        // Dry run of the import: reports the students the file would add and every row that would be
+        // skipped, without creating the session or writing anything.
+        public async Task<Result<ExaminationSessionImportPreviewDTO>> PreviewWithStudentExcelAsync(
+            Guid examinationId, Stream excelStream, CancellationToken ct = default)
+        {
+            var resolved = await ResolveStudentCodesAsync(examinationId, excelStream, ct);
+            if (!resolved.IsSuccess)
+                return Result<ExaminationSessionImportPreviewDTO>.Failure(resolved.Error!, resolved.ErrorCode);
+
+            return Result<ExaminationSessionImportPreviewDTO>.Success(new ExaminationSessionImportPreviewDTO
+            {
+                ExaminationId = examinationId,
+                TotalRows = resolved.Data!.TotalRows,
+                Students = resolved.Data.Students,
+                Errors = resolved.Data.Errors.OrderBy(e => e.Row).ToList()
+            });
+        }
+
+        // Reads the student codes and resolves them against the database; shared by the import and its preview.
+        private async Task<Result<StudentCodeResolution>> ResolveStudentCodesAsync(
+            Guid examinationId, Stream excelStream, CancellationToken ct)
+        {
             IReadOnlyList<StudentCodeRow> rows;
             try
             {
@@ -121,11 +172,11 @@
             }
             catch (InvalidDataException ex)
             {
-                return Result<ExaminationSessionImportResultDTO>.Failure(ex.Message, "INVALID_EXCEL_FILE");
+                return Result<StudentCodeResolution>.Failure(ex.Message, "INVALID_EXCEL_FILE");
             }
 
             if (rows.Count == 0)
-                return Result<ExaminationSessionImportResultDTO>.Failure("The Excel file contains no student codes.", "EXCEL_EMPTY");
+                return Result<StudentCodeResolution>.Failure("The Excel file contains no student codes.", "EXCEL_EMPTY");
 
             var errors = new List<StudentImportErrorDTO>();
 
@@ -145,44 +196,71 @@
                     });
             }
 
+            // The session inherits the semester of the examination, so only students enrolled in
+            // that semester can be imported into it.
+            var semesterId = await _db.Examinations
+                .AsNoTracking()
+                .Where(e => e.ExaminationId == examinationId)
+                .Select(e => (Guid?)e.SemesterId)
+                .FirstOrDefaultAsync(ct);
+            if (!semesterId.HasValue)
+                return Result<StudentCodeResolution>.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
+
             // 2. Look all codes up in one query (case-insensitive).
             var codesUpper = uniqueRows.Select(r => r.Code.ToUpperInvariant()).ToList();
             var found = await _db.Students.AsNoTracking()
                 .Where(s => !s.IsDeleted && codesUpper.Contains(s.StudentCode.ToUpper()))
-                .Select(s => new { s.Id, s.StudentCode })
+                .Select(s => new
+                {
+                    s.Id,
+                    s.StudentCode,
+                    s.FullName,
+                    IsEnrolled = _db.StudentSemesters.Any(x => x.StudentId == s.Id && x.SemesterId == semesterId.Value)
+                })
                 .ToListAsync(ct);
-            var idByCode = found
+            var byCode = found
                 .GroupBy(s => s.StudentCode.ToUpperInvariant())
-                .ToDictionary(g => g.Key, g => g.First().Id);
+                .ToDictionary(g => g.Key, g => g.First());
 
             // 3. Keep the valid ones, record the rest, but never stop.
-            var studentIds = new List<Guid>();
+            var students = new List<ExaminationSessionImportStudentDTO>();
             foreach (var row in uniqueRows)
             {
-                if (idByCode.TryGetValue(row.Code.ToUpperInvariant(), out var studentId))
-                    studentIds.Add(studentId);
-                else
+                if (!byCode.TryGetValue(row.Code.ToUpperInvariant(), out var student))
+                {
                     errors.Add(new StudentImportErrorDTO
                     {
                         Row = row.RowNumber,
                         StudentCode = row.Code,
                         Message = $"Student code '{row.Code}' does not exist."
                     });
+                }
+                else if (!student.IsEnrolled)
+                {
+                    errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = row.Code,
+                        Message = $"Student code '{row.Code}' is not enrolled in the semester of this examination; ignored."
+                    });
+                }
+                else
+                {
+                    students.Add(new ExaminationSessionImportStudentDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentId = student.Id,
+                        StudentCode = student.StudentCode,
+                        FullName = student.FullName
+                    });
+                }
             }
 
-            // 4. Create the session with the valid students (existing validation applies).
-            request.StudentIds = studentIds;
-            var created = await CreateAsync(examinationId, request, ct);
-            if (!created.IsSuccess)
-                return Result<ExaminationSessionImportResultDTO>.Failure(created.Error!, created.ErrorCode);
-
-            return Result<ExaminationSessionImportResultDTO>.Success(new ExaminationSessionImportResultDTO
-            {
-                Session = created.Data!,
-                TotalRows = rows.Count,
-                ImportedStudents = studentIds.Count,
-                Errors = errors.OrderBy(e => e.Row).ToList()
-            });
+            return Result<StudentCodeResolution>.Success(new StudentCodeResolution(
+                TotalRows: rows.Count,
+                StudentIds: students.Select(s => s.StudentId).ToList(),
+                Students: students,
+                Errors: errors.OrderBy(e => e.Row).ToList()));
         }
 
         public async Task<Result<ExaminationSessionDTO>> UpdateAsync(Guid examinationId, Guid sessionId, UpdateExaminationSessionRequest request, CancellationToken ct = default)
@@ -202,6 +280,11 @@
             var startDate = request.StartDate ?? session.StartDate;
             if (startDate < examination.StartDate || startDate > examination.EndDate)
                 return Result<ExaminationSessionDTO>.Failure("Session date must be within the examination dates.", "SESSION_DATE_OUT_OF_EXAMINATION");
+
+            if (await FindExaminationSharingDateAsync(examinationId, startDate, ct) is { } otherExamination)
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Another examination ('{otherExamination}') already has a session on {startDate:yyyy-MM-dd}. Sessions on the same day must belong to the same examination.",
+                    "SESSION_DAY_CONFLICT");
 
             var startTime = request.StartTime ?? session.StartTime;
             if (await HasSessionTooCloseAsync(examinationId, startDate, startTime, sessionId, ct))
@@ -242,6 +325,11 @@
                         return Result<ExaminationSessionDTO>.Failure("Student not found.", "STUDENT_NOT_FOUND");
                 }
 
+                if (await FindStudentsOutsideSemesterAsync(studentIds, examination.SemesterId, ct) is { Count: > 0 } outsideSemester)
+                    return Result<ExaminationSessionDTO>.Failure(
+                        $"Every student must be enrolled in the semester of the examination. Not enrolled: {await DescribeStudentsAsync(outsideSemester, ct)}.",
+                        "STUDENT_NOT_IN_SEMESTER");
+
                 var existing = session.StudentExaminationSessions.ToList();
                 foreach (var assignment in existing.Where(a => !studentIds.Contains(a.StudentId)))
                     _db.StudentExaminationSessions.Remove(assignment);
@@ -263,6 +351,35 @@
             _db.ExaminationSessions.Remove(session);
             await _unitOfWork.SaveChangesAsync(ct);
             return Result.Success();
+        }
+
+        // The session belongs to the examination's semester, so a student can only attend it while
+        // enrolled in that same semester.
+        private async Task<List<Guid>> FindStudentsOutsideSemesterAsync(
+            IReadOnlyCollection<Guid> studentIds, Guid semesterId, CancellationToken ct)
+        {
+            if (studentIds.Count == 0)
+                return [];
+
+            var enrolledIds = await _db.StudentSemesters
+                .AsNoTracking()
+                .Where(x => x.SemesterId == semesterId && studentIds.Contains(x.StudentId))
+                .Select(x => x.StudentId)
+                .Distinct()
+                .ToListAsync(ct);
+
+            return studentIds.Where(id => !enrolledIds.Contains(id)).ToList();
+        }
+
+        private async Task<string> DescribeStudentsAsync(IReadOnlyCollection<Guid> studentIds, CancellationToken ct)
+        {
+            var codes = await _db.Students
+                .AsNoTracking()
+                .Where(s => studentIds.Contains(s.Id))
+                .OrderBy(s => s.StudentCode)
+                .Select(s => s.StudentCode)
+                .ToListAsync(ct);
+            return codes.Count > 0 ? string.Join(", ", codes) : "unknown";
         }
 
         private async Task<ExaminationSession?> FindSessionAsync(Guid examinationId, Guid sessionId, CancellationToken ct)
@@ -605,11 +722,13 @@
             AssignStudentsToExaminationSessionRequest request,
             CancellationToken ct = default)
         {
-            var sessionExists = await _db.ExaminationSessions
+            var sessionSemesterId = await _db.ExaminationSessions
                 .AsNoTracking()
-                .AnyAsync(s => s.ExaminationSessionId == examinationSessionId, ct);
+                .Where(s => s.ExaminationSessionId == examinationSessionId)
+                .Select(s => (Guid?)s.SemesterId)
+                .FirstOrDefaultAsync(ct);
 
-            if (!sessionExists)
+            if (!sessionSemesterId.HasValue)
                 return Result<ExaminationSessionStudentAssignmentResultDTO>.Failure(
                     "Examination session not found.", "EXAMINATION_SESSION_NOT_FOUND");
 
@@ -642,6 +761,20 @@
                 .Select(s => s.Id)
                 .Distinct()
                 .ToList();
+
+            // A student can only be added to a session of the semester they are enrolled in.
+            var outsideSemesterIds = await FindStudentsOutsideSemesterAsync(resolvedIds, sessionSemesterId.Value, ct);
+            if (outsideSemesterIds.Count > 0)
+            {
+                var outsideSemesterCodes = foundByCode
+                    .Where(s => outsideSemesterIds.Contains(s.Id))
+                    .Select(s => s.StudentCode)
+                    .OrderBy(code => code)
+                    .ToList();
+                return Result<ExaminationSessionStudentAssignmentResultDTO>.Failure(
+                    $"Student code(s) not enrolled in the semester of this session: {string.Join(", ", outsideSemesterCodes)}.",
+                    "STUDENT_NOT_IN_SEMESTER");
+            }
 
             var existingIds = await _db.StudentExaminationSessions
                 .AsNoTracking()
@@ -693,6 +826,19 @@
             StudentIds = studentIds?.ToList() ?? session.StudentExaminationSessions.Select(a => a.StudentId).ToList()
         };
 
+        // A day can be shared by many sessions of the same examination, but never by another
+        // examination: its students would otherwise sit two different exams on the same day.
+        private async Task<string?> FindExaminationSharingDateAsync(
+            Guid examinationId,
+            DateOnly startDate,
+            CancellationToken ct)
+            => await _db.ExaminationSessions
+                .AsNoTracking()
+                .Where(s => s.StartDate == startDate && s.ExaminationId != examinationId)
+                .OrderBy(s => s.Examination.Name)
+                .Select(s => s.Examination.Name)
+                .FirstOrDefaultAsync(ct);
+
         // Multiple sessions are allowed on one day, but each must start at least
         // MinimumSessionGapMinutes before or after every other session of the examination that day.
         private async Task<bool> HasSessionTooCloseAsync(
@@ -714,6 +860,13 @@
             return startTimes.Any(existing =>
                 Math.Abs(existing.Ticks - startTime.Ticks) < MinimumSessionGapMinutes * TimeSpan.TicksPerMinute);
         }
+
+        // What one Excel import resolves to: the valid students and every row that was skipped.
+        private sealed record StudentCodeResolution(
+            int TotalRows,
+            List<Guid> StudentIds,
+            List<ExaminationSessionImportStudentDTO> Students,
+            List<StudentImportErrorDTO> Errors);
 
         private static Guid? NormalizeGuid(Guid? id) => id.HasValue && id.Value != Guid.Empty ? id.Value : null;
     }

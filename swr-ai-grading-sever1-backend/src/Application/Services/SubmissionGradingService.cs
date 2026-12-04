@@ -15,6 +15,10 @@ namespace Application.Services;
 public sealed class SubmissionGradingService : ISubmissionGradingService
 {
     private const decimal MaxTotalScore = 10m;
+
+    // A draft is not a grading round yet: AI grading, reviews and manual lecturer entry all record
+    // round 0, and only making a result OFFICIAL opens (and numbers) the next grading round.
+    private const int DraftGradingRound = 0;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> _submissionLocks = new();
 
     private readonly IApplicationDbContext _db;
@@ -177,7 +181,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.AI,
-            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
+            GradingRound = DraftGradingRound,
             TotalScore = total,
             GeneralFeedback = aiResult.OverallComment,
             Status = SubmissionGradingHistoryStatus.DRAFT,   // AI results are always DRAFT
@@ -231,7 +235,10 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         }
         else
         {
-            baseHistory = currentCycleHistories.OrderByDescending(h => h.GradingRound).FirstOrDefault();
+            baseHistory = currentCycleHistories
+                .OrderByDescending(h => h.GradingRound)
+                .ThenByDescending(h => h.CreatedAt)
+                .FirstOrDefault();
             if (baseHistory is null && !cycle.IsBlindRegrade)
                 return Fail("No grading result to review. Run AI grading first.", "BASE_HISTORY_NOT_FOUND");
         }
@@ -283,7 +290,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
+            GradingRound = DraftGradingRound,
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback ?? baseHistory?.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -441,7 +448,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
+            GradingRound = DraftGradingRound,
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -488,6 +495,10 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             if (history.TotalScore is null or > MaxTotalScore)
                 return Fail($"Total score must be set and at most {MaxTotalScore}.", "INVALID_TOTAL_SCORE");
 
+            // Resolved before the previous official results are demoted: publishing an official result
+            // is what opens the next grading round.
+            var gradingRound = await ResolveNextOfficialRoundAsync(submissionId, historyId, ct);
+
             await using var tx = await _db.BeginTransactionAsync(ct);
             try
             {
@@ -507,6 +518,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                     await _unitOfWork.SaveChangesAsync(ct);
                 }
 
+                history.GradingRound = gradingRound;
                 history.Status = SubmissionGradingHistoryStatus.OFFICIAL;
 
                 var assignment = access.Data!;
@@ -658,7 +670,9 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         var submission = await _db.StudentSubmissions
             .FirstOrDefaultAsync(s => s.SubmissionId == submissionId, ct);
 
-        if (submission is null || submission.Status >= status)
+        // A submission reopened by an approved appeal sits on ReGrade (the last enum value) but is
+        // still on its way to AI_Graded / Lecturer_Reviewed / Final, so it may keep moving forward.
+        if (submission is null || (submission.Status >= status && submission.Status != SubmissionStatus.ReGrade))
             return;
 
         submission.Status = status;
@@ -678,8 +692,10 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .Where(h => h.SubmissionId == submissionId)
             .ToListAsync(ct);
 
-        var status = SubmissionStatus.Submitted;
-        if (histories.Count > 0)
+        // Re-grade histories alone keep the submission in the reopened state; a real AI or lecturer
+        // result moves it on to the matching grading stage.
+        var status = histories.Count > 0 ? SubmissionStatus.ReGrade : SubmissionStatus.Submitted;
+        if (histories.Any(h => h.EvaluationType == EvaluationType.AI))
             status = SubmissionStatus.AI_Graded;
         if (histories.Any(h => h.EvaluationType == EvaluationType.Lecturer))
             status = SubmissionStatus.Lecturer_Reviewed;
@@ -827,10 +843,16 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         if (cycle.AppealCutoff.HasValue)
             return history.CreatedAt > cycle.AppealCutoff.Value;
 
-        if (cycle.BaselineRound.HasValue)
-            return history.GradingRound > cycle.BaselineRound.Value;
+        if (!cycle.BaselineRound.HasValue)
+            return history.CreatedAt >= cycle.Assignment.AssignedDate;
 
-        return history.CreatedAt >= cycle.Assignment.AssignedDate;
+        if (history.GradingRound > cycle.BaselineRound.Value)
+            return true;
+
+        // Drafts carry round 0, so a draft belongs to the current cycle when it was created after
+        // the monitor received the submission (an earlier draft stays in its own cycle).
+        return history.GradingRound == DraftGradingRound
+            && history.CreatedAt >= cycle.Assignment.AssignedDate;
     }
 
     private static List<SubmissionGradingHistory> FilterHistoriesForCurrentCycle(
@@ -849,27 +871,18 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             h.Status == SubmissionGradingHistoryStatus.OFFICIAL && IsInCurrentCycle(h, cycle));
     }
 
-    // A grading round is closed only by an OFFICIAL result: AI grading, reviews and manual entry
-    // inside the same round all share its number, and the round only moves up once a result of the
-    // current round was made official. A draft left over from an earlier assignment is ignored, so
-    // a hand-over/regrade starts its own round instead of reusing the one it replaced.
-    private async Task<int> ResolveGradingRoundAsync(Guid submissionId, Assignment assignment, CancellationToken ct)
+    // Rounds are created by official results only: the first official grade of a submission is round
+    // 1, the next one round 2, and so on. Drafts never consume a round number.
+    private async Task<int> ResolveNextOfficialRoundAsync(Guid submissionId, Guid historyId, CancellationToken ct)
     {
-        var histories = await _db.SubmissionGradingHistories.AsNoTracking()
-            .Where(h => h.SubmissionId == submissionId)
-            .Select(h => new { h.GradingRound, h.Status, h.CreatedAt })
+        var officialRounds = await _db.SubmissionGradingHistories.AsNoTracking()
+            .Where(h => h.SubmissionId == submissionId
+                        && h.HistoryId != historyId
+                        && h.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+            .Select(h => h.GradingRound)
             .ToListAsync(ct);
 
-        if (histories.Count == 0)
-            return 1;
-
-        var currentRound = histories.Max(h => h.GradingRound);
-        var isCurrentRoundOpen = histories.Any(h =>
-            h.GradingRound == currentRound
-            && h.Status == SubmissionGradingHistoryStatus.DRAFT
-            && h.CreatedAt >= assignment.AssignedDate);
-
-        return isCurrentRoundOpen ? currentRound : currentRound + 1;
+        return officialRounds.Count == 0 ? 1 : officialRounds.Max() + 1;
     }
 
     private IQueryable<SubmissionGradingHistory> HistoriesWithDetails()

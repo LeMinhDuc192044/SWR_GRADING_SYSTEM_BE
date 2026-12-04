@@ -161,4 +161,32 @@ public class SemestersController : ControllerBase
 
         return Ok(ApiResponse.Success(result.Data));
     }
+
+    [HttpPost("{id:guid}/students/import-excel/preview")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> PreviewImportStudents(Guid id, IFormFile? file, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
+
+        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (extension != ".xlsx" && extension != ".xls")
+            return BadRequest(ApiResponse.Failure(400, "Only .xlsx or .xls files are supported.", "INVALID_FILE_FORMAT"));
+
+        if (file.Length > 10 * 1024 * 1024)
+            return BadRequest(ApiResponse.Failure(400, "The file size must not exceed 10 MB.", "FILE_SIZE_LIMIT"));
+
+        await using var stream = new MemoryStream();
+        await file.CopyToAsync(stream, ct);
+        stream.Position = 0;
+
+        var result = await _service.PreviewStudentsFromExcelAsync(id, stream, ct);
+        if (!result.IsSuccess)
+            return result.ErrorCode == "SEMESTER_NOT_FOUND"
+                ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+                : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+
+        return Ok(ApiResponse.Success(result.Data));
+    }
 }
