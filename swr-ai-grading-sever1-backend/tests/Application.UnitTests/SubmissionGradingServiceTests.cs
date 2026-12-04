@@ -333,12 +333,16 @@ public class SubmissionGradingServiceTests
 
         Assert.True(updatedDraft.IsSuccess);
         Assert.Equal(8.5m, updatedDraft.Data!.TotalScore);
+        // Vẫn cùng vòng: chỉ khi có kết quả OFFICIAL thì vòng mới tăng.
+        Assert.Equal(3, updatedDraft.Data.GradingRound);
 
         // Monitor 2 chốt điểm Round 2 thành công mặc dù Round 1 đã có bản OFFICIAL!
         var finalized = await service.FinalizeAsync(subId, updatedDraft.Data.HistoryId, monitor2Id);
         Assert.True(finalized.IsSuccess);
         Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, finalized.Data!.Status);
         Assert.Equal(8.5m, finalized.Data.TotalScore);
+        // Chốt điểm không đổi số vòng của chính kết quả đó.
+        Assert.Equal(3, finalized.Data.GradingRound);
 
         // Sau khi chốt Round 2 xong, Monitor 2 không thể chấm lại lần nữa
         var secondFinalizeAttempt = await service.ReviewAsync(subId, new ReviewGradingRequest
@@ -353,12 +357,13 @@ public class SubmissionGradingServiceTests
         Assert.False(monitor1Attempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", monitor1Attempt.ErrorCode);
 
-        // GetHistoriesAsync không còn giới hạn: thấy toàn bộ lịch sử chấm (Rounds 1-4).
+        // GetHistoriesAsync không còn giới hạn: thấy toàn bộ lịch sử chấm (Rounds 1-3).
         var overview = await service.GetHistoriesAsync(subId);
         Assert.True(overview.IsSuccess);
         Assert.Equal(4, overview.Data!.Histories.Count);
         Assert.Contains(overview.Data.Histories, h => h.GradingRound == 1);
-        Assert.Contains(overview.Data.Histories, h => h.GradingRound == 4);
+        Assert.Contains(overview.Data.Histories, h => h.GradingRound == 3);
+        Assert.DoesNotContain(overview.Data.Histories, h => h.GradingRound > 3);
     }
 
     [Fact]

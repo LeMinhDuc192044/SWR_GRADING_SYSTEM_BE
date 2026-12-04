@@ -177,7 +177,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.AI,
-            GradingRound = await NextRoundAsync(submissionId, ct),
+            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
             TotalScore = total,
             GeneralFeedback = aiResult.OverallComment,
             Status = SubmissionGradingHistoryStatus.DRAFT,   // AI results are always DRAFT
@@ -283,7 +283,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = await NextRoundAsync(submissionId, ct),
+            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback ?? baseHistory?.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -441,7 +441,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         {
             SubmissionId = submissionId,
             EvaluationType = EvaluationType.Lecturer,
-            GradingRound = await NextRoundAsync(submissionId, ct),
+            GradingRound = await ResolveGradingRoundAsync(submissionId, access.Data!, ct),
             TotalScore = total,
             GeneralFeedback = request.GeneralFeedback,
             Status = SubmissionGradingHistoryStatus.DRAFT,
@@ -849,10 +849,28 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             h.Status == SubmissionGradingHistoryStatus.OFFICIAL && IsInCurrentCycle(h, cycle));
     }
 
-    private async Task<int> NextRoundAsync(Guid submissionId, CancellationToken ct)
-        => (await _db.SubmissionGradingHistories
-               .Where(h => h.SubmissionId == submissionId)
-               .MaxAsync(h => (int?)h.GradingRound, ct) ?? 0) + 1;
+    // A grading round is closed only by an OFFICIAL result: AI grading, reviews and manual entry
+    // inside the same round all share its number, and the round only moves up once a result of the
+    // current round was made official. A draft left over from an earlier assignment is ignored, so
+    // a hand-over/regrade starts its own round instead of reusing the one it replaced.
+    private async Task<int> ResolveGradingRoundAsync(Guid submissionId, Assignment assignment, CancellationToken ct)
+    {
+        var histories = await _db.SubmissionGradingHistories.AsNoTracking()
+            .Where(h => h.SubmissionId == submissionId)
+            .Select(h => new { h.GradingRound, h.Status, h.CreatedAt })
+            .ToListAsync(ct);
+
+        if (histories.Count == 0)
+            return 1;
+
+        var currentRound = histories.Max(h => h.GradingRound);
+        var isCurrentRoundOpen = histories.Any(h =>
+            h.GradingRound == currentRound
+            && h.Status == SubmissionGradingHistoryStatus.DRAFT
+            && h.CreatedAt >= assignment.AssignedDate);
+
+        return isCurrentRoundOpen ? currentRound : currentRound + 1;
+    }
 
     private IQueryable<SubmissionGradingHistory> HistoriesWithDetails()
         => _db.SubmissionGradingHistories

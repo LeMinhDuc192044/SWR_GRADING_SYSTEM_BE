@@ -18,7 +18,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpGet]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> GetAll(
         [FromQuery] PagedRequest request,
         CancellationToken ct)
@@ -33,7 +33,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Create(
         [FromBody] CreateSemesterRequest request,
         CancellationToken ct)
@@ -48,7 +48,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateSemesterRequest request,
@@ -65,7 +65,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         var result = await _service.DeleteAsync(id, ct);
@@ -82,7 +82,7 @@ public class SemestersController : ControllerBase
     // enrolment created under the semester, plus the paper sets connected to those
     // examinations and sessions and the semester itself.
     [HttpDelete("{semesterId:guid}/purge")]
-    [Authorize(Roles = "Admin,Manager")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> Purge(Guid semesterId, CancellationToken ct)
     {
         var result = await _service.PurgeAsync(semesterId, ct);
@@ -94,7 +94,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPatch("{id:guid}/status")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> UpdateStatus(
         Guid id,
         [FromBody] UpdateSemesterStatusRequest request,
@@ -109,7 +109,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost("{id:guid}/students")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public async Task<IActionResult> AddStudents(
         Guid id,
         [FromBody] List<AddStudentToSemesterRequest> requests,
@@ -124,7 +124,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpGet("students/import-template")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     public IActionResult DownloadStudentImportTemplate()
     {
         var content = _service.GenerateStudentImportTemplate();
@@ -135,7 +135,7 @@ public class SemestersController : ControllerBase
     }
 
     [HttpPost("{id:guid}/students/import-excel")]
-    [Authorize(Roles = "Admin,Examiner")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> ImportStudents(Guid id, IFormFile? file, CancellationToken ct)
     {
