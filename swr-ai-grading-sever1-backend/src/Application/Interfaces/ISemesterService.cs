@@ -6,7 +6,7 @@ namespace Application.Interfaces;
 public interface ISemesterService
 {
     Task<PagedResult<SemesterDTO>> GetPagedAsync(PagedRequest request, string? sortBy = null, string? sortOrder = null, CancellationToken ct = default);
-    Task<IReadOnlyList<SemesterOverviewDTO>> GetWithExaminationsAsync(CancellationToken ct = default);
+    Task<PagedResult<SemesterOverviewDTO>> GetWithExaminationsAsync(PagedRequest request, CancellationToken ct = default);
     Task<Result<SemesterDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<Result<SemesterDTO>> CreateAsync(CreateSemesterRequest request, CancellationToken ct = default);
     Task<Result<SemesterDTO>> UpdateAsync(Guid id, UpdateSemesterRequest request, CancellationToken ct = default);
