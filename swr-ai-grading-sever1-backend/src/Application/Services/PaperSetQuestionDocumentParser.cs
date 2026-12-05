@@ -33,7 +33,7 @@ public static partial class PaperSetQuestionDocumentParser
                 paragraphs,
                 "The question document does not contain any headings such as 'Question 1' or 'C\u00e2u 1'.");
         }
-        catch (Exception ex) when (ex is OpenXmlPackageException or InvalidDataException)
+        catch (Exception ex) when (ex is OpenXmlPackageException or InvalidDataException or FileFormatException)
         {
             return Result<ParsedQuestionDocument>.Failure("The question document is not a valid .docx file.", "INVALID_QUESTION_DOCUMENT");
         }
