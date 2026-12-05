@@ -31,9 +31,9 @@ public sealed class GradingSessionService : IGradingSessionService
             .OrderByDescending(session => session.CreatedDate)
             .ToListAsync(ct);
 
-        var unassigned = await CountUnassignedAsync(sessions, ct);
+        var counts = await CountSubmissionsAsync(sessions, ct);
         return Result<IReadOnlyList<GradingSessionDTO>>.Success(
-            sessions.Select(s => Map(s, unassigned.GetValueOrDefault(s.GradingSessionId))).ToList());
+            sessions.Select(s => Map(s, counts)).ToList());
     }
 
     public async Task<PagedResult<GradingSessionDTO>> GetAllAsync(
@@ -52,11 +52,11 @@ public sealed class GradingSessionService : IGradingSessionService
             .Take(request.PageSize)
             .ToListAsync(ct);
 
-        var unassigned = await CountUnassignedAsync(sessions, ct);
+        var counts = await CountSubmissionsAsync(sessions, ct);
 
         return new PagedResult<GradingSessionDTO>
         {
-            Items = sessions.Select(s => Map(s, unassigned.GetValueOrDefault(s.GradingSessionId))).ToList(),
+            Items = sessions.Select(s => Map(s, counts)).ToList(),
             TotalCount = totalCount,
             Page = request.Page,
             PageSize = request.PageSize
@@ -166,8 +166,8 @@ public sealed class GradingSessionService : IGradingSessionService
         if (session is null)
             return Result<GradingSessionDTO>.Failure("Grading session not found.", "GRADING_SESSION_NOT_FOUND");
 
-        var unassigned = await CountUnassignedAsync([session], ct);
-        return Result<GradingSessionDTO>.Success(Map(session, unassigned.GetValueOrDefault(session.GradingSessionId)));
+        var counts = await CountSubmissionsAsync([session], ct);
+        return Result<GradingSessionDTO>.Success(Map(session, counts));
     }
 
     public async Task<Result<GradingSessionDTO>> CreateAsync(Guid examinationSessionId, CreateGradingSessionRequest request, CancellationToken ct = default)
@@ -196,9 +196,18 @@ public sealed class GradingSessionService : IGradingSessionService
         if (request.Deadline == default || request.Deadline <= today)
             return Result<GradingSessionDTO>.Failure("Deadline is required and must be in the future.", "INVALID_GRADING_SESSION_DEADLINE");
 
-        var numberSubmissions = await _db.StudentSubmissions
-            .AsNoTracking()
-            .CountAsync(s => s.ExaminationSessionId == examinationSessionId, ct);
+        // A re-grade session covers only papers whose appeal was approved; a normal grading
+        // session covers every submission of the examination session.
+        var numberSubmissions = request.Type == GradingSessionType.ReGrade
+            ? await _db.Applications
+                .AsNoTracking()
+                .CountAsync(
+                    application => application.Status == ApplicationStatus.APPROVED
+                                   && application.StudentSubmission.ExaminationSessionId == examinationSessionId,
+                    ct)
+            : await _db.StudentSubmissions
+                .AsNoTracking()
+                .CountAsync(s => s.ExaminationSessionId == examinationSessionId, ct);
 
         var session = new GradingSession
         {
@@ -214,8 +223,8 @@ public sealed class GradingSessionService : IGradingSessionService
         _db.GradingSessions.Add(session);
         await _unitOfWork.SaveChangesAsync(ct);
 
-        var unassigned = await CountUnassignedAsync([session], ct);
-        return Result<GradingSessionDTO>.Success(Map(session, unassigned.GetValueOrDefault(session.GradingSessionId)));
+        var counts = await CountSubmissionsAsync([session], ct);
+        return Result<GradingSessionDTO>.Success(Map(session, counts));
     }
 
     public async Task<Result<GradingSessionDTO>> UpdateAsync(
@@ -262,8 +271,8 @@ public sealed class GradingSessionService : IGradingSessionService
         session.UpdatedDate = DateOnly.FromDateTime(VietnamTime.Now);
         await _unitOfWork.SaveChangesAsync(ct);
 
-        var unassigned = await CountUnassignedAsync([session], ct);
-        return Result<GradingSessionDTO>.Success(Map(session, unassigned.GetValueOrDefault(session.GradingSessionId)));
+        var counts = await CountSubmissionsAsync([session], ct);
+        return Result<GradingSessionDTO>.Success(Map(session, counts));
     }
 
     public async Task<Result> DeleteAsync(Guid examinationSessionId, Guid gradingSessionId, CancellationToken ct = default)
@@ -301,16 +310,21 @@ public sealed class GradingSessionService : IGradingSessionService
         return trimmed.Length <= 200 ? trimmed : null;
     }
 
-    // Counts, for each grading session, the submissions of its examination session that have no
-    // assignment in it yet.
-    private async Task<Dictionary<Guid, int>> CountUnassignedAsync(
+    // How many papers a grading session covers, and how many of them can still be assigned to it.
+    private readonly record struct SessionCounts(int NumberSubmissions, int UnassignedSubmissions);
+
+    // Counts, for each grading session, the submissions it covers and the ones that can still be
+    // assigned to it: papers no assignment covers yet and papers another grading session has not
+    // taken. A paper already in another grading session is therefore not unassigned here.
+    // A re-grade session works differently: it covers only papers whose appeal was approved (those
+    // come from an earlier grading session), and only another re-grade session takes them away.
+    private async Task<Dictionary<Guid, SessionCounts>> CountSubmissionsAsync(
         IReadOnlyCollection<GradingSession> sessions,
         CancellationToken ct)
     {
         if (sessions.Count == 0)
             return [];
 
-        var gradingSessionIds = sessions.Select(s => s.GradingSessionId).ToList();
         var examinationSessionIds = sessions.Select(s => s.ExaminationSessionId).Distinct().ToList();
 
         var submissionsByExaminationSession = (await _db.StudentSubmissions
@@ -321,43 +335,82 @@ public sealed class GradingSessionService : IGradingSessionService
             .GroupBy(s => s.ExaminationSessionId!.Value)
             .ToDictionary(g => g.Key, g => g.Select(x => x.SubmissionId).ToList());
 
-        var assignedByGradingSession = (await _db.Assignments
-                .AsNoTracking()
-                .Where(a => gradingSessionIds.Contains(a.GradingSessionId))
-                .Select(a => new { a.GradingSessionId, a.SubmissionId })
-                .ToListAsync(ct))
-            .GroupBy(a => a.GradingSessionId)
-            .ToDictionary(g => g.Key, g => g.Select(x => x.SubmissionId).ToHashSet());
+        // Every assignment of these examination sessions, whichever grading session holds it.
+        var assignments = await _db.Assignments
+            .AsNoTracking()
+            .Where(a => a.Submission.ExaminationSessionId.HasValue
+                        && examinationSessionIds.Contains(a.Submission.ExaminationSessionId.Value))
+            .Select(a => new { a.SubmissionId, a.GradingSession.Type })
+            .ToListAsync(ct);
 
-        var result = new Dictionary<Guid, int>();
+        var takenByAnyGradingSession = assignments
+            .Select(a => a.SubmissionId)
+            .ToHashSet();
+
+        var takenByReGradeSession = assignments
+            .Where(a => a.Type == GradingSessionType.ReGrade)
+            .Select(a => a.SubmissionId)
+            .ToHashSet();
+
+        // Only papers whose appeal was approved can be re-graded.
+        var approvedSubmissionIds = (await _db.Applications
+                .AsNoTracking()
+                .Where(application => application.Status == ApplicationStatus.APPROVED
+                                      && application.StudentSubmission.ExaminationSessionId.HasValue
+                                      && examinationSessionIds.Contains(application.StudentSubmission.ExaminationSessionId.Value))
+                .Select(application => application.SubmissionId)
+                .ToListAsync(ct))
+            .ToHashSet();
+
+        var result = new Dictionary<Guid, SessionCounts>();
         foreach (var session in sessions)
         {
             var submissions = submissionsByExaminationSession.GetValueOrDefault(session.ExaminationSessionId);
             if (submissions is null)
             {
-                result[session.GradingSessionId] = 0;
+                result[session.GradingSessionId] = new SessionCounts(session.NumberSubmissions, 0);
                 continue;
             }
 
-            var assigned = assignedByGradingSession.GetValueOrDefault(session.GradingSessionId) ?? [];
-            result[session.GradingSessionId] = submissions.Count(id => !assigned.Contains(id));
+            if (session.Type == GradingSessionType.ReGrade)
+            {
+                var reGradable = submissions.Where(approvedSubmissionIds.Contains).ToList();
+
+                result[session.GradingSessionId] = new SessionCounts(
+                    reGradable.Count,
+                    reGradable.Count(id => !takenByReGradeSession.Contains(id)));
+                continue;
+            }
+
+            result[session.GradingSessionId] = new SessionCounts(
+                session.NumberSubmissions,
+                submissions.Count(id => !takenByAnyGradingSession.Contains(id)));
         }
 
         return result;
     }
 
-    private static GradingSessionDTO Map(GradingSession session, int unassignedSubmissions = 0) => new()
+    private static GradingSessionDTO Map(
+        GradingSession session,
+        IReadOnlyDictionary<Guid, SessionCounts> counts)
     {
-        GradingSessionId = session.GradingSessionId,
-        ExaminationSessionId = session.ExaminationSessionId,
-        Title = session.Title,
-        Type = session.Type,
-        CreatedDate = session.CreatedDate,
-        UpdatedDate = session.UpdatedDate,
-        Deadline = session.Deadline,
-        NumberSubmissions = session.NumberSubmissions,
-        UnassignedSubmissions = unassignedSubmissions
-    };
+        var sessionCounts = counts.TryGetValue(session.GradingSessionId, out var found)
+            ? found
+            : new SessionCounts(session.NumberSubmissions, 0);
+
+        return new GradingSessionDTO
+        {
+            GradingSessionId = session.GradingSessionId,
+            ExaminationSessionId = session.ExaminationSessionId,
+            Title = session.Title,
+            Type = session.Type,
+            CreatedDate = session.CreatedDate,
+            UpdatedDate = session.UpdatedDate,
+            Deadline = session.Deadline,
+            NumberSubmissions = sessionCounts.NumberSubmissions,
+            UnassignedSubmissions = sessionCounts.UnassignedSubmissions
+        };
+    }
 
     private static AssignmentDTO MapAssignment(
         Assignment assignment,

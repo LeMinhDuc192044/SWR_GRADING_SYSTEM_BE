@@ -12,8 +12,9 @@ public sealed class GradingSessionDTO
     public DateOnly CreatedDate { get; set; }
     public DateOnly UpdatedDate { get; set; }
     public DateOnly? Deadline { get; set; }
+    /// <summary>Papers this grading session covers (for a re-grade session, only papers whose appeal was approved).</summary>
     public int NumberSubmissions { get; set; }
-    /// <summary>Submissions of the examination session that no assignment of this grading session covers yet.</summary>
+    /// <summary>Submissions of the examination session that can still be assigned to this grading session (not already in another grading session).</summary>
     public int UnassignedSubmissions { get; set; }
 }
 
