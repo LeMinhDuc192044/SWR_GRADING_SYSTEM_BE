@@ -30,15 +30,40 @@ public class GradingSessionUnassignedTests
         UpdatedDate = DateTime.UtcNow
     };
 
-    private static GradingSession CreateGradingSession(Guid examinationSessionId, string title) => new()
+    private static GradingSession CreateGradingSession(
+        Guid examinationSessionId,
+        string title,
+        GradingSessionType type = GradingSessionType.Normal_Grading) => new()
     {
         GradingSessionId = Guid.NewGuid(),
         ExaminationSessionId = examinationSessionId,
         Title = title,
-        Type = GradingSessionType.Normal_Grading,
+        Type = type,
         CreatedDate = new DateOnly(2026, 12, 1),
         UpdatedDate = new DateOnly(2026, 12, 1),
         Deadline = new DateOnly(2026, 12, 20)
+    };
+
+    private static Domain.Entities.Application CreateApprovedApplication(Guid studentId, Guid submissionId) => new()
+    {
+        Id = Guid.NewGuid(),
+        reason = "Appeal",
+        Status = ApplicationStatus.APPROVED,
+        CreatedDay = DateTime.UtcNow,
+        UpdatedDay = DateTime.UtcNow,
+        StudentId = studentId,
+        SubmissionId = submissionId
+    };
+
+    private static Assignment CreateAssignment(Guid gradingSessionId, Guid submissionId) => new()
+    {
+        AssignmentId = Guid.NewGuid(),
+        GradingSessionId = gradingSessionId,
+        SubmissionId = submissionId,
+        StaffId = Guid.NewGuid(),
+        Status = AssignmentStatus.IN_PROGRESS,
+        AssignedDate = DateTime.UtcNow,
+        UpdatedDate = DateTime.UtcNow
     };
 
     [Fact]
@@ -107,10 +132,67 @@ public class GradingSessionUnassignedTests
         Assert.Equal(3, page.TotalCount);
         var byId = page.Items.ToDictionary(s => s.GradingSessionId);
         Assert.Equal(2, byId[partlyAssigned.GradingSessionId].UnassignedSubmissions);
-        Assert.Equal(3, byId[untouched.GradingSessionId].UnassignedSubmissions);
+        // One of the three papers already belongs to 'Partly assigned', so it is not unassigned here.
+        Assert.Equal(2, byId[untouched.GradingSessionId].UnassignedSubmissions);
         Assert.Equal(0, byId[complete.GradingSessionId].UnassignedSubmissions);
 
         // The stored total is untouched by the new field.
         Assert.All(page.Items, s => Assert.Equal(0, s.NumberSubmissions));
+    }
+
+    [Fact]
+    public async Task GetAllAsync_PapersInAnotherGradingSessionAreOnlyUnassignedForAReGradeSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+
+        var student = new Student
+        {
+            Id = Guid.NewGuid(),
+            StudentCode = "SE180002",
+            FullName = "Tran Thi B",
+            Email = "se180002@fpt.edu.vn",
+            Major = "SE",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var examinationSessionId = Guid.NewGuid();
+
+        var submissions = new[]
+        {
+            CreateSubmission(student.Id, examinationSessionId),
+            CreateSubmission(student.Id, examinationSessionId),
+            CreateSubmission(student.Id, examinationSessionId)
+        };
+
+        var normal = CreateGradingSession(examinationSessionId, "Round 1");
+        var reGrade = CreateGradingSession(examinationSessionId, "Round 2", GradingSessionType.ReGrade);
+
+        db.Students.Add(student);
+        db.StudentSubmissions.AddRange(submissions);
+        db.GradingSessions.AddRange(normal, reGrade);
+        // Two of the three papers were appealed successfully; the third one cannot be re-graded.
+        db.Applications.AddRange(
+            CreateApprovedApplication(student.Id, submissions[0].SubmissionId),
+            CreateApprovedApplication(student.Id, submissions[1].SubmissionId));
+        db.Assignments.AddRange(
+            CreateAssignment(normal.GradingSessionId, submissions[0].SubmissionId),
+            CreateAssignment(reGrade.GradingSessionId, submissions[1].SubmissionId));
+        await db.SaveChangesAsync();
+
+        var service = new GradingSessionService(db, new TestDbUnitOfWork(db));
+
+        var page = await service.GetAllAsync(new PagedRequest { Page = 1, PageSize = 10 });
+        var byId = page.Items.ToDictionary(s => s.GradingSessionId);
+
+        // A normal grading session only takes papers that are in no grading session at all.
+        Assert.Equal(1, byId[normal.GradingSessionId].UnassignedSubmissions);
+
+        // A re-grade session covers only the approved appeals, so the third paper is not counted.
+        Assert.Equal(2, byId[reGrade.GradingSessionId].NumberSubmissions);
+
+        // It re-grades papers from the earlier normal session, so those stay unassigned; only
+        // papers taken by another re-grade session are excluded.
+        Assert.Equal(1, byId[reGrade.GradingSessionId].UnassignedSubmissions);
     }
 }
