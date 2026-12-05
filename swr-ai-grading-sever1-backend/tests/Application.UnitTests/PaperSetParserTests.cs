@@ -1,25 +1,64 @@
 using Application.Common;
 using Application.DTOs.PaperSets;
 using Application.Services;
+using ClosedXML.Excel;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
 using Domain.Enums;
 using Xunit;
 
 namespace Application.UnitTests;
 
+// Fixtures are generated in memory so the tests do not depend on real exam files.
 public class PaperSetParserTests
 {
+    private static MemoryStream BuildQuestionDocx(params string[] paragraphs)
+    {
+        var ms = new MemoryStream();
+        using (var doc = WordprocessingDocument.Create(ms, WordprocessingDocumentType.Document))
+        {
+            var main = doc.AddMainDocumentPart();
+            main.Document = new Document(new Body(paragraphs.Select(p => new Paragraph(new Run(new Text(p))))));
+        }
+        ms.Position = 0;
+        return ms;
+    }
+
+    private static MemoryStream BuildRubricXlsx(params (string Criteria, decimal Max, string Guide)[] rows)
+    {
+        using var workbook = new XLWorkbook();
+        var sheet = workbook.Worksheets.Add("Rubric");
+        sheet.Cell(1, 1).Value = "No";
+        sheet.Cell(1, 2).Value = "Criteria";
+        sheet.Cell(1, 3).Value = "MaxScore";
+        sheet.Cell(1, 4).Value = "EvaluationGuideline";
+        for (var i = 0; i < rows.Length; i++)
+        {
+            sheet.Cell(i + 2, 1).Value = i + 1;
+            sheet.Cell(i + 2, 2).Value = rows[i].Criteria;
+            sheet.Cell(i + 2, 3).Value = rows[i].Max;
+            sheet.Cell(i + 2, 4).Value = rows[i].Guide;
+        }
+        var ms = new MemoryStream();
+        workbook.SaveAs(ms);
+        ms.Position = 0;
+        return ms;
+    }
+
     [Fact]
     public void Parse_Question_File_Docx_Returns_Expected_Questions()
     {
-        var filePath = @"D:\FPT\2025_k9\DoAn\my-notes\test\Test_AI_Grading\Question_File.docx";
-        if (!File.Exists(filePath)) return;
-
-        using var stream = File.OpenRead(filePath);
+        using var stream = BuildQuestionDocx(
+            "Question 1 (0.5 points): Describe the main actors of the system.",
+            "Question 2 (3 points): Draw the Context Diagram of the system.",
+            "Question 3 (4 points): Draw the Use Case Diagram for the booking function.",
+            "Question 4 (2.5 points): Draw the ERD of the database.");
         var upload = new MaterialFileUpload
         {
             FileType = PaperSetFileType.Question,
             Content = stream,
-            FileName = Path.GetFileName(filePath),
+            FileName = "Question_File.docx",
             Length = stream.Length
         };
 
@@ -42,10 +81,13 @@ public class PaperSetParserTests
     [Fact]
     public void Parse_SWR_Answer_Rubric_Xlsx_Returns_Expected_Rubrics()
     {
-        var filePath = @"D:\FPT\2025_k9\DoAn\my-notes\test\Test_AI_Grading\SWR_Answer_Rubric.xlsx";
-        if (!File.Exists(filePath)) return;
+        var rows = new List<(string, decimal, string)> { ("Question 1", 0.5m, "Lists the actors") };
+        rows.Add(("Question 2.1", 1.5m, "Context diagram has the system"));
+        rows.Add(("Question 2.2", 1.5m, "Context diagram has the external entities"));
+        for (var i = 1; i <= 15; i++)
+            rows.Add(($"Question 3.{i}", i <= 10 ? 0.3m : 0.2m, "Use case criterion"));
 
-        using var stream = File.OpenRead(filePath);
+        using var stream = BuildRubricXlsx(rows.ToArray());
         var result = PaperSetRubricParser.Parse(stream);
         Assert.True(result.IsSuccess);
         var rubrics = result.Data!;
@@ -66,10 +108,12 @@ public class PaperSetParserTests
     [Fact]
     public void Parse_De01_Rubric_Xlsx_Returns_Expected_Rubrics()
     {
-        var filePath = @"D:\FPT\2025_k9\DoAn\my-notes\test\BO_DE_THI_SP27\[1] DE_01_KHACH_SAN_HOTEL_BOOKING\DE_THI\Rubric_SWR_SP27_De01.xlsx";
-        if (!File.Exists(filePath)) return;
+        using var stream = BuildRubricXlsx(
+            ("Question 1", 0.5m, "a"),
+            ("Question 2", 3m, "b"),
+            ("Question 3", 4m, "c"),
+            ("Question 4", 2.5m, "d"));
 
-        using var stream = File.OpenRead(filePath);
         var result = PaperSetRubricParser.Parse(stream);
         Assert.True(result.IsSuccess);
         var rubrics = result.Data!;
