@@ -121,4 +121,23 @@ public class PaperSetParserTests
         Assert.NotEmpty(rubrics);
         Assert.Equal(10.0m, rubrics.Sum(r => r.TotalPoint));
     }
+
+    [Fact]
+    public void Parse_CorruptedDocx_ReturnsInvalidQuestionDocument()
+    {
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("not-a-valid-docx-zip-content"));
+        var upload = new MaterialFileUpload
+        {
+            FileType = PaperSetFileType.Question,
+            ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Content = stream,
+            FileName = "corrupted.docx",
+            Length = stream.Length
+        };
+
+        var result = PaperSetQuestionDocumentParser.Parse(upload);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_QUESTION_DOCUMENT", result.ErrorCode);
+    }
 }
