@@ -653,6 +653,7 @@ public sealed class PaperSetService : IPaperSetService
         var material = await FindAsync(id, ct);
         if (material is null) return Result<PaperSetMetadataDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
         if (request.Status.HasValue && !Enum.IsDefined(request.Status.Value)) return Result<PaperSetMetadataDTO>.Failure("Invalid paper set status.", "INVALID_STATUS");
+        if (request.Status.HasValue && !StatusTransition.IsForward(material.Status, request.Status.Value)) return Result<PaperSetMetadataDTO>.Failure(StatusTransition.BuildErrorMessage("paper set", material.Status, request.Status.Value), "INVALID_STATUS_TRANSITION");
         if (request.TotalQuestions is < 0) return Result<PaperSetMetadataDTO>.Failure("Total questions cannot be negative.", "INVALID_TOTAL_QUESTIONS");
 
         var examinationId = request.ExaminationId ?? material.ExaminationId;

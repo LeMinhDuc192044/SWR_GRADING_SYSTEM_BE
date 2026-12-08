@@ -299,6 +299,11 @@
             {
                 if (!Enum.IsDefined(request.Status.Value))
                     return Result<ExaminationSessionDTO>.Failure("Invalid examination session status.", "INVALID_EXAMINATION_SESSION_STATUS");
+                if (!StatusTransition.IsForward(session.Status, request.Status.Value))
+                    return Result<ExaminationSessionDTO>.Failure(
+                        StatusTransition.BuildErrorMessage("examination session", session.Status, request.Status.Value),
+                        "INVALID_STATUS_TRANSITION");
+
                 session.Status = request.Status.Value;
             }
 

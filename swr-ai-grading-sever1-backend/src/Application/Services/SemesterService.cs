@@ -207,7 +207,14 @@ public class SemesterService : ISemesterService
 		semester.EndDate = endDate;
 		semester.UpdatedDay = VietnamTime.Now;
 		if (request.Status.HasValue)
+		{
+			if (!StatusTransition.IsForward(semester.Status, request.Status.Value))
+				return Result<SemesterDTO>.Failure(
+					StatusTransition.BuildErrorMessage("semester", semester.Status, request.Status.Value),
+					"INVALID_STATUS_TRANSITION");
+
 			semester.Status = request.Status.Value;
+		}
 
 		_repository.Update(semester);
 		await _unitOfWork.SaveChangesAsync(ct);
@@ -222,6 +229,11 @@ public class SemesterService : ISemesterService
 		var semester = await _repository.GetByIdAsync(id, ct);
 		if (semester is null)
 			return Result<SemesterDTO>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
+
+		if (!StatusTransition.IsForward(semester.Status, request.Status))
+			return Result<SemesterDTO>.Failure(
+				StatusTransition.BuildErrorMessage("semester", semester.Status, request.Status),
+				"INVALID_STATUS_TRANSITION");
 
 		semester.Status = request.Status;
 		semester.UpdatedDay = VietnamTime.Now;

@@ -672,7 +672,8 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
 
         // A submission reopened by an approved appeal sits on ReGrade (the last enum value) but is
         // still on its way to AI_Graded / Lecturer_Reviewed / Final, so it may keep moving forward.
-        if (submission is null || (submission.Status >= status && submission.Status != SubmissionStatus.ReGrade))
+        if (submission is null
+            || (!StatusTransition.IsForward(submission.Status, status) && submission.Status != SubmissionStatus.ReGrade))
             return;
 
         submission.Status = status;
