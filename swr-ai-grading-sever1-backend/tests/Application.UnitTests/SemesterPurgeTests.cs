@@ -574,6 +574,213 @@ public class SemesterPurgeTests
     }
 
     [Fact]
+    public async Task PurgeAsync_DeletesSubmissionGradingHistoryAndAssignmentLinkedThroughPaperSetOnly()
+    {
+        var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+
+        var semester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "FA29",
+            Name = "Fall 2029",
+            StartDate = new DateOnly(2029, 9, 1),
+            EndDate = new DateOnly(2029, 12, 31),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var examination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            SemesterId = semester.SemesterId,
+            Name = "SWR Final",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var paperSet = new PaperSet
+        {
+            PaperSetId = Guid.NewGuid(),
+            PaperSetCode = "PS29",
+            ExaminationId = examination.ExaminationId,
+            TotalQuestions = 1,
+            UploadedById = Guid.NewGuid(),
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        var question = new Question
+        {
+            QuestionId = Guid.NewGuid(),
+            PaperSetId = paperSet.PaperSetId,
+            Title = "Q1",
+            Content = "Draw the diagram",
+            Point = 1,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        // The submission was uploaded without an examination session, so only its parsed answer
+        // ties it to the paper set of the purged semester.
+        var student = new Student
+        {
+            Id = Guid.NewGuid(),
+            StudentCode = "SE180029",
+            FullName = "Nguyen Van B",
+            Email = "se180029@fpt.edu.vn",
+            Major = "SE",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var submission = new StudentSubmission
+        {
+            SubmissionId = Guid.NewGuid(),
+            FileSubmissions = "submissions/s29/answer.zip",
+            StudentId = student.Id,
+            ExaminationSessionId = null,
+            UploadedById = Guid.NewGuid(),
+            Status = SubmissionStatus.Final,
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        var parsedAnswer = new SubmissionParsedAnswer
+        {
+            ParsedAnswerId = Guid.NewGuid(),
+            SubmissionId = submission.SubmissionId,
+            QuestionId = question.QuestionId,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var history = new SubmissionGradingHistory
+        {
+            HistoryId = Guid.NewGuid(),
+            SubmissionId = submission.SubmissionId,
+            EvaluationType = EvaluationType.Lecturer,
+            GradingRound = 1,
+            TotalScore = 9,
+            Status = SubmissionGradingHistoryStatus.OFFICIAL,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var detail = new SubmissionItemDetail
+        {
+            DetailId = Guid.NewGuid(),
+            EvaluationId = history.HistoryId,
+            ParsedAnswerId = parsedAnswer.ParsedAnswerId,
+            Score = 1,
+            Comment = "ok"
+        };
+
+        // The assignment sits in a grading session of another semester, so only its submission
+        // links it to the purged semester.
+        var otherSemester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "SP30",
+            Name = "Spring 2030",
+            StartDate = new DateOnly(2030, 1, 1),
+            EndDate = new DateOnly(2030, 4, 30),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherExamination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            Name = "Other examination",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherSession = new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            SemesterId = otherSemester.SemesterId,
+            ExaminationId = otherExamination.ExaminationId,
+            ExaminationCode = "OTHER-30",
+            StartDate = new DateOnly(2030, 3, 1),
+            StartTime = new TimeOnly(8, 0),
+            Status = ExaminationSessionStatus.STARTED,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+
+        var otherGradingSession = new GradingSession
+        {
+            GradingSessionId = Guid.NewGuid(),
+            ExaminationSessionId = otherSession.ExaminationSessionId,
+            Title = "Other grading",
+            CreatedDate = new DateOnly(2030, 3, 2),
+            UpdatedDate = new DateOnly(2030, 3, 2)
+        };
+
+        var assignment = new Assignment
+        {
+            AssignmentId = Guid.NewGuid(),
+            StaffId = Guid.NewGuid(),
+            GradingSessionId = otherGradingSession.GradingSessionId,
+            SubmissionId = submission.SubmissionId,
+            AssignedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+
+        db.AddRange(semester, examination, paperSet, question, student, submission, parsedAnswer, history, detail);
+        db.AddRange(otherSemester, otherExamination, otherSession, otherGradingSession, assignment);
+        await db.SaveChangesAsync();
+
+        var semesterRepository = new Mock<ISemesterRepository>();
+        semesterRepository
+            .Setup(repository => repository.GetByIdAsync(semester.SemesterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(semester);
+
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork
+            .Setup(work => work.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns((CancellationToken token) => db.SaveChangesAsync(token));
+
+        var storage = new Mock<ISupabaseStorage>();
+        storage
+            .Setup(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var service = new SemesterService(
+            semesterRepository.Object,
+            new Mock<IExaminationRepository>().Object,
+            new Mock<IPaperSetRepository>().Object,
+            new Mock<IUserRepository>().Object,
+            db,
+            unitOfWork.Object,
+            storage.Object);
+
+        var result = await service.PurgeAsync(semester.SemesterId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, result.Data!.Submissions);
+        Assert.Equal(1, result.Data.GradingHistories);
+        Assert.Equal(1, result.Data.Assignments);
+
+        // Nothing of the purged semester is kept as disabled or archived.
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+        Assert.Empty(await db.SubmissionParsedAnswers.ToListAsync());
+        Assert.Empty(await db.SubmissionGradingHistories.ToListAsync());
+        Assert.Empty(await db.SubmissionItemDetails.ToListAsync());
+        Assert.Empty(await db.Assignments.ToListAsync());
+        Assert.Empty(await db.PaperSets.ToListAsync());
+        Assert.Empty(await db.Questions.ToListAsync());
+
+        // The other semester keeps its session and grading session.
+        Assert.NotNull(await db.ExaminationSessions.FindAsync(otherSession.ExaminationSessionId));
+        Assert.NotNull(await db.GradingSessions.FindAsync(otherGradingSession.GradingSessionId));
+
+        storage.Verify(s => s.DeleteAsync("submissions/s29/answer.zip", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task PurgeAsync_ReturnsNotFoundForUnknownSemester()
     {
         var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

@@ -31,6 +31,8 @@ public interface IPaperSetService
     Task<Result<IReadOnlyList<QuestionDTO>>> GetQuestionsByPaperSetIdAsync(Guid paperSetId, CancellationToken ct = default);
     Task<Result<QuestionDTO>> GetQuestionByIdAsync(Guid questionId, CancellationToken ct = default);
     Task<Result<QuestionDTO>> AssignDiagramAsync(Guid questionId, Guid? diagramId, CancellationToken ct = default);
+    Task<Result<QuestionDTO>> UpdateQuestionAsync(Guid questionId, UpdateQuestionRequest request, CancellationToken ct = default);
+    Task<Result<QuestionDTO>> UpdateQuestionCriteriaAsync(Guid questionId, UpdateQuestionCriteriaRequest request, CancellationToken ct = default);
     // Task<Result<IReadOnlyList<RubricDTO>>> GetRubricsByPaperSetIdAsync(Guid paperSetId, CancellationToken ct = default);
     // Task<Result<RubricDTO>> GetRubricByIdAsync(Guid rubricId, CancellationToken ct = default);
 }

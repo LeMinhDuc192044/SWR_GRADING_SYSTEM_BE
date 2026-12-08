@@ -22,6 +22,26 @@ public sealed class AssignQuestionDiagramRequest
     public Guid? DiagramId { get; set; }
 }
 
+/// <summary>Fields to change on a question; a null field keeps its current value.</summary>
+public sealed class UpdateQuestionRequest
+{
+    public string? Title { get; set; }
+    public string? Content { get; set; }
+    public decimal? Point { get; set; }
+}
+
+/// <summary>The criteria to store on a question, replacing the ones it has now.</summary>
+public sealed class UpdateQuestionCriteriaRequest
+{
+    public List<QuestionCriteriaInput> Criteria { get; set; } = [];
+}
+
+public sealed class QuestionCriteriaInput
+{
+    public string Criteria { get; set; } = string.Empty;
+    public decimal Point { get; set; }
+}
+
 public sealed class QuestionCriteriaDTO
 {
     public string Criteria { get; set; } = string.Empty;

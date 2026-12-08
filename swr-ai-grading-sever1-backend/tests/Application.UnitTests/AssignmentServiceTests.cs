@@ -306,6 +306,57 @@ public class AssignmentServiceTests
         Assert.Equal(monitor3Id, validReassign.Data!.StaffId);
     }
     [Fact]
+    public async Task UpdateAsync_MovingGradedAssignmentBackToInProgress_ReturnsInvalidStatusTransition()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (round1SessionId, _, _, _, _, _, _) = await SeedScenarioAsync(db);
+        var service = new AssignmentService(
+            db,
+            new TestDbUnitOfWork(db),
+            new Mock<IEmailService>().Object,
+            NullLogger<AssignmentService>.Instance);
+        var assignmentId = await db.Assignments
+            .Where(a => a.GradingSessionId == round1SessionId)
+            .Select(a => a.AssignmentId)
+            .SingleAsync();
+
+        // The round 1 assignment is already graded, so it cannot go back to IN_PROGRESS.
+        var result = await service.UpdateAsync(round1SessionId, assignmentId, new UpdateAssignmentRequest
+        {
+            Status = AssignmentStatus.IN_PROGRESS
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_STATUS_TRANSITION", result.ErrorCode);
+        var stored = await db.Assignments.SingleAsync(a => a.AssignmentId == assignmentId);
+        Assert.Equal(AssignmentStatus.GRADED, stored.Status);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_MovingOverdueAssignmentToCompleted_IsAllowed()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (round1SessionId, _, _, _, _, _, _) = await SeedScenarioAsync(db);
+        var service = new AssignmentService(
+            db,
+            new TestDbUnitOfWork(db),
+            new Mock<IEmailService>().Object,
+            NullLogger<AssignmentService>.Instance);
+        var assignment = await db.Assignments.SingleAsync(a => a.GradingSessionId == round1SessionId);
+        assignment.Status = AssignmentStatus.OVERDUE;
+        await db.SaveChangesAsync();
+
+        // OVERDUE is a side state, so the assignment can still be completed afterwards.
+        var result = await service.UpdateAsync(round1SessionId, assignment.AssignmentId, new UpdateAssignmentRequest
+        {
+            Status = AssignmentStatus.COMPLETED
+        });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(AssignmentStatus.COMPLETED, assignment.Status);
+    }
+
+    [Fact]
     public async Task CreateAsync_RegradeSession_SkipsSubmissionsWithoutApprovedAppeal()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

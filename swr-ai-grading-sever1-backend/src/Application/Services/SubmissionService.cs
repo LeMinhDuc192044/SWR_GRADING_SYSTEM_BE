@@ -47,6 +47,10 @@ public sealed class SubmissionService : ISubmissionService
 
         if (session is null)
             return Result<UploadSubmissionsResultDTO>.Failure("Examination session not found.", "EXAMINATION_SESSION_NOT_FOUND");
+        if (session.Status == ExaminationSessionStatus.CANCELLED)
+            return Result<UploadSubmissionsResultDTO>.Failure(
+                "Cannot upload submissions to a cancelled examination session.",
+                "EXAMINATION_SESSION_CANCELLED");
         if (!paperSetId.HasValue)
             return Result<UploadSubmissionsResultDTO>.Failure("An examination session must be linked to a paper set.", "PAPER_SET_NOT_LINKED");
 

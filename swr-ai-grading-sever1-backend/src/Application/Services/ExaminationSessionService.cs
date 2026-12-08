@@ -52,6 +52,12 @@
             if (examination is null)
                 return Result<ExaminationSessionDTO>.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
 
+            // Closed, completed and cancelled examinations are finished, so they accept no new session.
+            if (examination.Status is ExaminationStatus.Closed or ExaminationStatus.Completed or ExaminationStatus.Cancelled)
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Cannot create an examination session for an examination that is {examination.Status}.",
+                    "EXAMINATION_NOT_OPEN");
+
             if (string.IsNullOrWhiteSpace(request.ExaminationCode))
                 return Result<ExaminationSessionDTO>.Failure("Examination code is required.", "INVALID_EXAMINATION_SESSION");
             if (!Enum.IsDefined(request.Status))
@@ -77,6 +83,26 @@
                     return Result<ExaminationSessionDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
                 if (paperSet.ExaminationId != examinationId)
                     return Result<ExaminationSessionDTO>.Failure("Paper set does not belong to the examination.", "PAPER_SET_EXAMINATION_MISMATCH");
+
+                // A used paper set is locked to the semester of the examination that used it: it cannot
+                // be scheduled into another semester, and not into a semester that is already closed.
+                if (paperSet.Status == PaperSetStatus.Used && paperSet.ExaminationId.HasValue)
+                {
+                    var usedSemesterId = await _db.Examinations
+                        .Where(item => item.ExaminationId == paperSet.ExaminationId.Value)
+                        .Select(item => (Guid?)item.SemesterId)
+                        .FirstOrDefaultAsync(ct);
+                    if (usedSemesterId.HasValue && usedSemesterId.Value != examination.SemesterId)
+                        return Result<ExaminationSessionDTO>.Failure(
+                            "A used paper set cannot be scheduled in an examination session of a different semester.",
+                            "PAPER_SET_SEMESTER_MISMATCH");
+
+                    if (await _db.Semesters.AnyAsync(
+                            item => item.SemesterId == examination.SemesterId && item.Status == SemesterStatus.Closed, ct))
+                        return Result<ExaminationSessionDTO>.Failure(
+                            "A used paper set cannot be scheduled in an examination session of a closed semester.",
+                            "SEMESTER_CLOSED");
+                }
             }
 
             
@@ -299,6 +325,11 @@
             {
                 if (!Enum.IsDefined(request.Status.Value))
                     return Result<ExaminationSessionDTO>.Failure("Invalid examination session status.", "INVALID_EXAMINATION_SESSION_STATUS");
+                if (!StatusTransition.IsForward(session.Status, request.Status.Value))
+                    return Result<ExaminationSessionDTO>.Failure(
+                        StatusTransition.BuildErrorMessage("examination session", session.Status, request.Status.Value),
+                        "INVALID_STATUS_TRANSITION");
+
                 session.Status = request.Status.Value;
             }
 

@@ -207,7 +207,14 @@ public class SemesterService : ISemesterService
 		semester.EndDate = endDate;
 		semester.UpdatedDay = VietnamTime.Now;
 		if (request.Status.HasValue)
+		{
+			if (!StatusTransition.IsForward(semester.Status, request.Status.Value))
+				return Result<SemesterDTO>.Failure(
+					StatusTransition.BuildErrorMessage("semester", semester.Status, request.Status.Value),
+					"INVALID_STATUS_TRANSITION");
+
 			semester.Status = request.Status.Value;
+		}
 
 		_repository.Update(semester);
 		await _unitOfWork.SaveChangesAsync(ct);
@@ -222,6 +229,11 @@ public class SemesterService : ISemesterService
 		var semester = await _repository.GetByIdAsync(id, ct);
 		if (semester is null)
 			return Result<SemesterDTO>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
+
+		if (!StatusTransition.IsForward(semester.Status, request.Status))
+			return Result<SemesterDTO>.Failure(
+				StatusTransition.BuildErrorMessage("semester", semester.Status, request.Status),
+				"INVALID_STATUS_TRANSITION");
 
 		semester.Status = request.Status;
 		semester.UpdatedDay = VietnamTime.Now;
@@ -248,9 +260,10 @@ public class SemesterService : ISemesterService
 	/// Removes everything created under the semester: the paper sets connected to its examinations
 	/// or examination sessions (with their questions, rubrics and diagrams), examinations,
 	/// examination sessions and rosters, grading sessions linked to those sessions or paper sets
-	/// and assignments, submissions with their parsed answers and grading results, regrade
-	/// applications, student enrolments, and finally the semester itself. The stored files of the
-	/// removed paper sets and submissions are deleted from storage afterwards.
+	/// and assignments, submissions with their parsed answers and grading results (including
+	/// uploads that were never attached to an examination session), regrade applications, student
+	/// enrolments, and finally the semester itself. The stored files of the removed paper sets and
+	/// submissions are deleted from storage afterwards.
 	/// </summary>
 	public async Task<Result<SemesterPurgeResultDto>> PurgeAsync(Guid id, CancellationToken ct = default)
 	{
@@ -317,11 +330,6 @@ public class SemesterService : ISemesterService
 			.Where(q => q.DiagramId != null && diagramIds.Contains(q.DiagramId.Value))
 			.ToListAsync(ct);
 
-		var submissionIds = await _dbContext.StudentSubmissions
-			.Where(s => s.ExaminationSessionId != null && sessionIds.Contains(s.ExaminationSessionId.Value))
-			.Select(s => s.SubmissionId)
-			.ToListAsync(ct);
-
 		var paperSetGradingSessionIds = paperSets
 			.SelectMany(p => p.GradingSessions)
 			.Select(g => g.GradingSessionId)
@@ -331,6 +339,18 @@ public class SemesterService : ISemesterService
 			.Where(g => sessionIds.Contains(g.ExaminationSessionId)
 				|| paperSetGradingSessionIds.Contains(g.GradingSessionId))
 			.Select(g => g.GradingSessionId)
+			.ToListAsync(ct);
+
+		// A submission belongs to the semester when it was uploaded into one of its sessions, when
+		// it was assigned inside one of its grading sessions, or when its answers belong to one of
+		// its paper sets (uploads made without an examination session). Every such submission is
+		// removed whole - with its parsed answers, grading histories, item details and assignments -
+		// instead of being left behind.
+		var submissionIds = await _dbContext.StudentSubmissions
+			.Where(s => (s.ExaminationSessionId != null && sessionIds.Contains(s.ExaminationSessionId.Value))
+				|| s.ParsedAnswers.Any(answer => questionIds.Contains(answer.QuestionId))
+				|| s.Assignments.Any(assignment => gradingSessionIds.Contains(assignment.GradingSessionId)))
+			.Select(s => s.SubmissionId)
 			.ToListAsync(ct);
 
 		var histories = await _dbContext.SubmissionGradingHistories

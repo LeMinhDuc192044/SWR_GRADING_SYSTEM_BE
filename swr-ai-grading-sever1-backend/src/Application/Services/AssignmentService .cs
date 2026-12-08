@@ -533,7 +533,6 @@ public sealed class AssignmentService : IAssignmentService
                 "MONITOR_LINKED_TO_STUDENT");
         }
 
-        // Nor a submission they already graded in another grading session (e.g. round 1).
         var wasPreviouslyAssigned = await _db.Assignments
             .AsNoTracking()
             .AnyAsync(a =>
@@ -964,6 +963,17 @@ public sealed class AssignmentService : IAssignmentService
                 return Result<AssignmentDTO>.Failure(
                     "Invalid assignment status.",
                     "INVALID_ASSIGNMENT_STATUS");
+            }
+
+            if (!StatusTransition.IsAllowed(assignment.Status, request.Status.Value))
+            {
+                return Result<AssignmentDTO>.Failure(
+                    StatusTransition.BuildErrorMessage(
+                        "assignment",
+                        assignment.Status,
+                        request.Status.Value,
+                        StatusTransition.AllowedNext(assignment.Status)),
+                    "INVALID_STATUS_TRANSITION");
             }
 
             assignment.Status = request.Status.Value;

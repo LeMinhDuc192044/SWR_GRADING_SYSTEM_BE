@@ -1,3 +1,5 @@
+using Application.DTOs.Questions;
+
 namespace Application.DTOs.PaperSets;
 
 public sealed class RubricSubItemDto
@@ -23,6 +25,9 @@ public sealed class QuestionPreviewDto
     public string? DetectedDiagramType { get; set; }
     public Guid? DiagramId { get; set; }
     public ParsedRubricDto? Rubric { get; set; }
+    /// <summary>The criteria the question gets from its rubric, exactly as the create path builds them.</summary>
+    public List<QuestionCriteriaDTO> Criteria { get; set; } = [];
+    public decimal CriteriaTotalPoint { get; set; }
     public bool IsScoreMatched { get; set; } = true;
     public string? ScoreDifferenceMessage { get; set; }
 }

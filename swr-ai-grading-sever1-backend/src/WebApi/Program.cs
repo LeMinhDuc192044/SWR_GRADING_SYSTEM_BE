@@ -31,7 +31,7 @@ Env.Load(Path.GetFullPath(envPath));
 // Database
 builder.Services.AddDatabase();
 
-// Daily status updates (semester/examination closed, examination session ended)
+// Date driven status updates (daily, also available as POST /api/statuses/sync)
 builder.Services.AddHostedService<WebApi.BackgroundServices.StatusUpdateBackgroundService>();
 
 // Background Email Queue + Processor
@@ -124,6 +124,7 @@ builder.Services.AddScoped<ISemesterService, SemesterService>();
 builder.Services.AddScoped<ISemesterRepository, SemesterRepository>();
 builder.Services.AddScoped<IExaminationService, ExaminationService>();
 builder.Services.AddScoped<IExaminationSessionService, ExaminationSessionService>();
+builder.Services.AddScoped<IStatusSyncService, StatusSyncService>();
 builder.Services.AddScoped<IGradingSessionService, GradingSessionService>();
 builder.Services.AddScoped<IExaminationRepository, ExaminationRepository>();
 builder.Services.AddScoped<IPaperSetService, PaperSetService>();

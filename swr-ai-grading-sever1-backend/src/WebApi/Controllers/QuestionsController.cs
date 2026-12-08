@@ -27,6 +27,38 @@ public sealed class QuestionsController : ControllerBase
             : NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode));
     }
 
+    /// <summary>
+    /// Updates a question. The points of the whole paper set must still add up to 10 afterwards.
+    /// </summary>
+    [HttpPut("{id:guid}")]
+    public async Task<IActionResult> Update(
+        Guid id, [FromBody] UpdateQuestionRequest request, CancellationToken ct)
+    {
+        var result = await _service.UpdateQuestionAsync(id, request, ct);
+        if (result.IsSuccess)
+            return Ok(ApiResponse.Success(result.Data));
+
+        return result.ErrorCode == "QUESTION_NOT_FOUND"
+            ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+            : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+    }
+
+    /// <summary>
+    /// Replaces the criteria of a question. Their points must add up to the question's point.
+    /// </summary>
+    [HttpPut("{id:guid}/criteria")]
+    public async Task<IActionResult> UpdateCriteria(
+        Guid id, [FromBody] UpdateQuestionCriteriaRequest request, CancellationToken ct)
+    {
+        var result = await _service.UpdateQuestionCriteriaAsync(id, request, ct);
+        if (result.IsSuccess)
+            return Ok(ApiResponse.Success(result.Data));
+
+        return result.ErrorCode == "QUESTION_NOT_FOUND"
+            ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+            : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+    }
+
     /// <summary>Assigns (or clears) the diagram used as the reference model for a question.</summary>
     [HttpPut("{questionId:guid}/diagram")]
     public async Task<IActionResult> AssignDiagram(

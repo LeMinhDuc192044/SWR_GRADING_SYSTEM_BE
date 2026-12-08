@@ -209,6 +209,24 @@ public class SubmissionBatchUploadTests
     }
 
     [Fact]
+    public async Task UploadSubmissionsAsync_CancelledSession_IsRejected()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
+        var session = await db.ExaminationSessions.SingleAsync(s => s.ExaminationSessionId == sessionId);
+        session.Status = ExaminationSessionStatus.CANCELLED;
+        await db.SaveChangesAsync();
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+        var result = await service.UploadSubmissionsAsync([], examinerId, sessionId);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_SESSION_CANCELLED", result.ErrorCode);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
     public async Task UploadSubmissionsAsync_MasterZipWithFlatDocxAndInvalidEntry_ImportsValidAndRejectsUnknownWithoutFallback()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

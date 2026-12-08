@@ -92,6 +92,10 @@ public class ExaminationService : IExaminationService
         if (semester is null)
             return Result<ExaminationDTO>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
 
+        // A closed semester is finished, so no new examination may be created in it.
+        if (semester.Status == SemesterStatus.Closed)
+            return Result<ExaminationDTO>.Failure("Cannot create an examination in a closed semester.", "SEMESTER_CLOSED");
+
         var requestedPaperSetIds = GetRequestedPaperSetIds(request.PaperSetIds, null);
 
         var materials = new List<PaperSet>();
@@ -201,7 +205,17 @@ public class ExaminationService : IExaminationService
 
         examination.UpdatedDay = VietnamTime.Now;
         if (request.Status.HasValue)
+        {
+            if (!Enum.IsDefined(request.Status.Value))
+                return Result<ExaminationDTO>.Failure("Invalid examination status.", "INVALID_EXAMINATION_STATUS");
+
+            if (!StatusTransition.IsForward(examination.Status, request.Status.Value))
+                return Result<ExaminationDTO>.Failure(
+                    StatusTransition.BuildErrorMessage("examination", examination.Status, request.Status.Value),
+                    "INVALID_STATUS_TRANSITION");
+
             examination.Status = request.Status.Value;
+        }
         examination.SemesterId = semesterId;
 
         _repository.Update(examination);
