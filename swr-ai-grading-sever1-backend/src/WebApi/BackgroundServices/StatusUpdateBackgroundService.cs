@@ -1,15 +1,11 @@
-using Application.Common;
-using Application.Common.Interfaces;
-using Domain.Enums;
-using Microsoft.EntityFrameworkCore;
+using Application.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace WebApi.BackgroundServices;
 
 /// <summary>
-/// Runs once a day (00:05 Vietnam time) and on startup.
-/// - Semester whose end date is today becomes Closed.
-/// - Examination whose end date is today becomes Closed.
-/// - Examination session whose start date has passed becomes ENDED.
+/// Runs once a day (00:05 Vietnam time) and on startup, applying the same date driven rules as the
+/// <c>POST /api/statuses/sync</c> endpoint (see <see cref="IStatusSyncService"/>).
 /// </summary>
 public sealed class StatusUpdateBackgroundService : BackgroundService
 {
@@ -59,7 +55,7 @@ public sealed class StatusUpdateBackgroundService : BackgroundService
 
     private static TimeSpan DelayUntilNextRun()
     {
-        var now = VietnamTime.LocalNow;
+        var now = Application.Common.VietnamTime.LocalNow;
         var next = now.Date.Add(RunAt);
         if (next <= now)
             next = next.AddDays(1);
@@ -70,61 +66,30 @@ public sealed class StatusUpdateBackgroundService : BackgroundService
     private async Task UpdateStatusesAsync(CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
+        var sync = scope.ServiceProvider.GetRequiredService<IStatusSyncService>();
 
-        var localNow = VietnamTime.LocalNow;
-        var today = VietnamTime.Today;
-        var utcNow = VietnamTime.Now;
-        var changed = 0;
-
-        var semesters = await db.Semesters
-            .Where(s => s.EndDate == today && s.Status != SemesterStatus.Closed)
-            .ToListAsync(ct);
-
-        foreach (var semester in semesters)
+        var result = await sync.SyncAsync(ct);
+        if (!result.IsSuccess)
         {
-            semester.Status = SemesterStatus.Closed;
-            semester.UpdatedDay = utcNow;
-            changed++;
-        }
-
-        var examinations = await db.Examinations
-            .Where(e => e.EndDate == today
-                        && e.Status != ExaminationStatus.Closed
-                        && e.Status != ExaminationStatus.Cancelled
-                        && e.Status != ExaminationStatus.Completed)
-            .ToListAsync(ct);
-
-        foreach (var examination in examinations)
-        {
-            examination.Status = ExaminationStatus.Closed;
-            examination.UpdatedDay = utcNow;
-            changed++;
-        }
-
-        var sessions = await db.ExaminationSessions
-            .Where(s => s.StartDate < today
-                        && s.Status != ExaminationSessionStatus.ENDED
-                        && s.Status != ExaminationSessionStatus.CANCELLED)
-            .ToListAsync(ct);
-
-        foreach (var session in sessions)
-        {
-            session.Status = ExaminationSessionStatus.ENDED;
-            session.UpdatedDay = utcNow;
-            changed++;
-        }
-
-        if (changed == 0)
-        {
-            _logger.LogInformation(
-                "Daily status update: nothing to change for {Today}.", today);
+            _logger.LogWarning("Daily status update failed: {Error}", result.Error);
             return;
         }
 
-        await db.SaveChangesAsync(ct);
+        var data = result.Data!;
+        if (data.TotalUpdated == 0)
+        {
+            _logger.LogInformation(
+                "Daily status update: nothing to change for {Today}.", data.Today);
+            return;
+        }
 
         _logger.LogInformation(
-            "Daily status update: {Count} record(s) updated for {Today}.", changed, today);
+            "Daily status update for {Today}: {Semesters} semester(s), {Examinations} examination(s), " +
+            "{Sessions} examination session(s), {Assignments} assignment(s) updated.",
+            data.Today,
+            data.SemestersUpdated,
+            data.ExaminationsUpdated,
+            data.ExaminationSessionsUpdated,
+            data.AssignmentsUpdated);
     }
 }

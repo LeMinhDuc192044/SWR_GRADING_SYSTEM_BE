@@ -92,6 +92,10 @@ public class ExaminationService : IExaminationService
         if (semester is null)
             return Result<ExaminationDTO>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
 
+        // A closed semester is finished, so no new examination may be created in it.
+        if (semester.Status == SemesterStatus.Closed)
+            return Result<ExaminationDTO>.Failure("Cannot create an examination in a closed semester.", "SEMESTER_CLOSED");
+
         var requestedPaperSetIds = GetRequestedPaperSetIds(request.PaperSetIds, null);
 
         var materials = new List<PaperSet>();

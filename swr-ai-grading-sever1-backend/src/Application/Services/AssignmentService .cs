@@ -965,10 +965,14 @@ public sealed class AssignmentService : IAssignmentService
                     "INVALID_ASSIGNMENT_STATUS");
             }
 
-            if (!StatusTransition.IsForward(assignment.Status, request.Status.Value))
+            if (!StatusTransition.IsAllowed(assignment.Status, request.Status.Value))
             {
                 return Result<AssignmentDTO>.Failure(
-                    StatusTransition.BuildErrorMessage("assignment", assignment.Status, request.Status.Value),
+                    StatusTransition.BuildErrorMessage(
+                        "assignment",
+                        assignment.Status,
+                        request.Status.Value,
+                        StatusTransition.AllowedNext(assignment.Status)),
                     "INVALID_STATUS_TRANSITION");
             }
 

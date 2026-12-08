@@ -38,10 +38,10 @@ public class StatusTransitionTests
         return unitOfWork;
     }
 
-    // The forward-only rule reads the enum values, so every status enum must stay declared in
-    // workflow order.
+    // The forward-only rule reads the enum values, so every linear status enum must stay declared in
+    // workflow order. AssignmentStatus and PaperSetStatus are not linear and are covered below.
     [Fact]
-    public void EveryStatusEnum_IsDeclaredInWorkflowOrder()
+    public void LinearStatusEnums_AreDeclaredInWorkflowOrder()
     {
         Assert.True(StatusTransition.IsForward(SemesterStatus.Upcoming, SemesterStatus.Closed));
         Assert.False(StatusTransition.IsForward(SemesterStatus.Closed, SemesterStatus.Upcoming));
@@ -52,17 +52,37 @@ public class StatusTransitionTests
         Assert.True(StatusTransition.IsForward(ExaminationSessionStatus.SETUP, ExaminationSessionStatus.ENDED));
         Assert.False(StatusTransition.IsForward(ExaminationSessionStatus.ENDED, ExaminationSessionStatus.STARTED));
 
-        Assert.True(StatusTransition.IsForward(PaperSetStatus.Processing, PaperSetStatus.Used));
-        Assert.False(StatusTransition.IsForward(PaperSetStatus.Archived, PaperSetStatus.Ready));
-
-        Assert.True(StatusTransition.IsForward(AssignmentStatus.IN_PROGRESS, AssignmentStatus.GRADED));
-        Assert.False(StatusTransition.IsForward(AssignmentStatus.GRADED, AssignmentStatus.IN_PROGRESS));
-
         Assert.True(StatusTransition.IsForward(ApplicationStatus.PENDING, ApplicationStatus.COMPLETED));
         Assert.False(StatusTransition.IsForward(ApplicationStatus.COMPLETED, ApplicationStatus.PENDING));
 
         Assert.True(StatusTransition.IsForward(SubmissionStatus.Submitted, SubmissionStatus.Final));
         Assert.False(StatusTransition.IsForward(SubmissionStatus.Final, SubmissionStatus.Submitted));
+    }
+
+    // OVERDUE is a side state of an assignment and Archived/Failed are side states of a paper set,
+    // so those two enums move through explicit allowed transitions instead of the enum order.
+    [Fact]
+    public void NonLinearStatusEnums_OnlyAllowExplicitTransitions()
+    {
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.COMPLETED));
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.GRADED));
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.OVERDUE));
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.OVERDUE, AssignmentStatus.COMPLETED));
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.GRADED));
+        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.GRADED));
+        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.OVERDUE));
+        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.OVERDUE));
+        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.IN_PROGRESS));
+
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Processing, PaperSetStatus.Ready));
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Processing, PaperSetStatus.Failed));
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Ready, PaperSetStatus.Used));
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Failed, PaperSetStatus.Ready));
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Used, PaperSetStatus.Archived));
+        Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Archived, PaperSetStatus.Archived));
+        Assert.False(StatusTransition.IsAllowed(PaperSetStatus.Processing, PaperSetStatus.Used));
+        Assert.False(StatusTransition.IsAllowed(PaperSetStatus.Used, PaperSetStatus.Ready));
+        Assert.False(StatusTransition.IsAllowed(PaperSetStatus.Archived, PaperSetStatus.Ready));
     }
 
     private static Semester CreateSemester(SemesterStatus status) => new()
@@ -328,6 +348,34 @@ public class StatusTransitionTests
         Assert.False(result.IsSuccess);
         Assert.Equal(TransitionCode, result.ErrorCode);
         Assert.Equal(PaperSetStatus.Used, paperSet.Status);
+    }
+
+    [Fact]
+    public async Task PaperSetUpdate_ProcessingToUsed_IsRejected()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (service, paperSet) = CreatePaperSetService(db, PaperSetStatus.Processing);
+
+        // A paper set has to be ready before it can be used; skipping ahead is not allowed.
+        var result = await service.UpdateAsync(
+            paperSet.PaperSetId, new UpdatePaperSetRequest { Status = PaperSetStatus.Used });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(TransitionCode, result.ErrorCode);
+        Assert.Equal(PaperSetStatus.Processing, paperSet.Status);
+    }
+
+    [Fact]
+    public async Task PaperSetUpdate_FailedBackToReady_IsAllowed()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (service, paperSet) = CreatePaperSetService(db, PaperSetStatus.Failed);
+
+        var result = await service.UpdateAsync(
+            paperSet.PaperSetId, new UpdatePaperSetRequest { Status = PaperSetStatus.Ready });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(PaperSetStatus.Ready, paperSet.Status);
     }
 
     [Fact]

@@ -653,7 +653,7 @@ public sealed class PaperSetService : IPaperSetService
         var material = await FindAsync(id, ct);
         if (material is null) return Result<PaperSetMetadataDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
         if (request.Status.HasValue && !Enum.IsDefined(request.Status.Value)) return Result<PaperSetMetadataDTO>.Failure("Invalid paper set status.", "INVALID_STATUS");
-        if (request.Status.HasValue && !StatusTransition.IsForward(material.Status, request.Status.Value)) return Result<PaperSetMetadataDTO>.Failure(StatusTransition.BuildErrorMessage("paper set", material.Status, request.Status.Value), "INVALID_STATUS_TRANSITION");
+        if (request.Status.HasValue && !StatusTransition.IsAllowed(material.Status, request.Status.Value)) return Result<PaperSetMetadataDTO>.Failure(StatusTransition.BuildErrorMessage("paper set", material.Status, request.Status.Value, StatusTransition.AllowedNext(material.Status)), "INVALID_STATUS_TRANSITION");
         if (request.TotalQuestions is < 0) return Result<PaperSetMetadataDTO>.Failure("Total questions cannot be negative.", "INVALID_TOTAL_QUESTIONS");
 
         var examinationId = request.ExaminationId ?? material.ExaminationId;
@@ -843,8 +843,14 @@ public sealed class PaperSetService : IPaperSetService
             return Result.Success();
 
         var examination = await _examinationRepository.GetByIdAsync(examinationId.Value, ct);
-        return examination is null
-            ? Result.Failure("Examination not found.", "EXAMINATION_NOT_FOUND")
+        if (examination is null)
+            return Result.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
+
+        // Closed, completed and cancelled examinations are finished, so they accept no new paper set.
+        return examination.Status is ExaminationStatus.Closed or ExaminationStatus.Completed or ExaminationStatus.Cancelled
+            ? Result.Failure(
+                $"Cannot create a paper set for an examination that is {examination.Status}.",
+                "EXAMINATION_NOT_OPEN")
             : Result.Success();
     }
 

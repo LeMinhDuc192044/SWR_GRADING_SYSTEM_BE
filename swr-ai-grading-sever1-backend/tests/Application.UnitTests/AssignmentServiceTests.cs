@@ -333,6 +333,30 @@ public class AssignmentServiceTests
     }
 
     [Fact]
+    public async Task UpdateAsync_MovingOverdueAssignmentToCompleted_IsAllowed()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (round1SessionId, _, _, _, _, _, _) = await SeedScenarioAsync(db);
+        var service = new AssignmentService(
+            db,
+            new TestDbUnitOfWork(db),
+            new Mock<IEmailService>().Object,
+            NullLogger<AssignmentService>.Instance);
+        var assignment = await db.Assignments.SingleAsync(a => a.GradingSessionId == round1SessionId);
+        assignment.Status = AssignmentStatus.OVERDUE;
+        await db.SaveChangesAsync();
+
+        // OVERDUE is a side state, so the assignment can still be completed afterwards.
+        var result = await service.UpdateAsync(round1SessionId, assignment.AssignmentId, new UpdateAssignmentRequest
+        {
+            Status = AssignmentStatus.COMPLETED
+        });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(AssignmentStatus.COMPLETED, assignment.Status);
+    }
+
+    [Fact]
     public async Task CreateAsync_RegradeSession_SkipsSubmissionsWithoutApprovedAppeal()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
