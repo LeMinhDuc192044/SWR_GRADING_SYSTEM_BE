@@ -92,6 +92,7 @@ public sealed class PaperSetService : IPaperSetService
 
         var questions = questionResult.Data!;
         IReadOnlyList<ParsedRubricDto> rubrics = [];
+        string? rubricReadError = null;
 
         if (rubricFile is not null && rubricFile.Length > 0)
         {
@@ -100,10 +101,22 @@ public sealed class PaperSetService : IPaperSetService
             {
                 rubrics = rubricResult.Data!;
             }
+            else
+            {
+                rubricReadError = rubricResult.Error;
+            }
         }
 
         var diagrams = await _dbContext.Diagrams.ToListAsync(ct);
         var preview = BuildPreviewResult(questions, rubrics, diagrams);
+
+        // The create path refuses a rubric it cannot read, so the preview reports that too.
+        if (rubricReadError is not null)
+        {
+            preview.Errors.Add($"Không đọc được file rubric: {rubricReadError}");
+            preview.IsValid = false;
+        }
+
         return Result<PaperSetPreviewResultDTO>.Success(preview);
     }
 
@@ -339,16 +352,18 @@ public sealed class PaperSetService : IPaperSetService
 
         var now = VietnamTime.Now;
 
-        // Parse Answer Rubric if present
+        // Parse Answer Rubric if present. A rubric that cannot be read fails the request: skipping
+        // it would create a paper set whose criteria were never checked against the question points.
         var rubricFile = files.FirstOrDefault(f => f.FileType == PaperSetFileType.AnswerRubric);
         IReadOnlyList<ParsedRubricDto> parsedRubrics = [];
         if (rubricFile is not null && rubricFile.Length > 0)
         {
             var rubricResult = PaperSetRubricParser.Parse(rubricFile.Content);
-            if (rubricResult.IsSuccess)
-            {
-                parsedRubrics = rubricResult.Data!;
-            }
+            if (!rubricResult.IsSuccess)
+                return Result<(PaperSet Material, List<string> UploadedPaths)>.Failure(
+                    $"The answer rubric could not be read: {rubricResult.Error}", rubricResult.ErrorCode);
+
+            parsedRubrics = rubricResult.Data!;
         }
 
         var diagrams = await _dbContext.Diagrams.ToListAsync(ct);
@@ -392,20 +407,12 @@ public sealed class PaperSetService : IPaperSetService
 
             if (matchedRubric is not null)
             {
-                foreach (var subItem in matchedRubric.SubItems)
+                foreach (var (criteriaText, criteriaPoint) in BuildRubricCriteria(matchedRubric))
                 {
-                    var criteriaParts = new[] { subItem.SubId?.Trim(), subItem.Guideline?.Trim() }
-                        .Where(value => !string.IsNullOrWhiteSpace(value))
-                        .Distinct(StringComparer.OrdinalIgnoreCase);
-                    var criteriaText = string.Join(" - ", criteriaParts);
-
-                    if (string.IsNullOrWhiteSpace(criteriaText))
-                        continue;
-
                     question.Criteria.Add(new QuestionCriteria
                     {
                         Criteria = criteriaText,
-                        Point = subItem.Point,
+                        Point = criteriaPoint,
                         Question = question
                     });
                 }
@@ -416,10 +423,36 @@ public sealed class PaperSetService : IPaperSetService
 
         material.Questions = questionEntities;
 
+        // A rubric must agree with the paper: the criteria of a question add up to its point.
+        if (parsedRubrics.Count > 0)
+        {
+            var rubricValidation = ValidateRubricScores(questionEntities.Select(question =>
+                (question.Title, question.Point, question.Criteria.Sum(criteria => criteria.Point))));
+
+            if (!rubricValidation.IsSuccess)
+                return Result<(PaperSet Material, List<string> UploadedPaths)>.Failure(
+                    rubricValidation.Error!, rubricValidation.ErrorCode);
+        }
+
         var uploadResult = await UploadFilesAsync(material, files, ct);
         if (!uploadResult.IsSuccess) return Result<(PaperSet Material, List<string> UploadedPaths)>.Failure(uploadResult.Error!, uploadResult.ErrorCode);
         return Result<(PaperSet Material, List<string> UploadedPaths)>.Success((material, uploadResult.Data!));
     }
+
+    /// <summary>
+    /// The criteria a question gets from its rubric: every sub item becomes "subId - guideline",
+    /// skipping sub items without text. The preview and the create path share it so the criteria
+    /// shown are exactly the criteria stored.
+    /// </summary>
+    private static List<(string Criteria, decimal Point)> BuildRubricCriteria(ParsedRubricDto rubric) =>
+        rubric.SubItems
+            .Select(subItem => (
+                Criteria: string.Join(" - ", new[] { subItem.SubId?.Trim(), subItem.Guideline?.Trim() }
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)),
+                subItem.Point))
+            .Where(criteria => !string.IsNullOrWhiteSpace(criteria.Criteria))
+            .ToList();
 
     private static PaperSetPreviewResultDTO BuildPreviewResult(
         IReadOnlyList<CreateQuestionInput> questions,
@@ -467,6 +500,15 @@ public sealed class PaperSetService : IPaperSetService
                 Rubric = matchedRubric
             };
 
+            if (matchedRubric is not null)
+            {
+                // The criteria the question will store, so the caller can show them before creating.
+                qPreview.Criteria = BuildRubricCriteria(matchedRubric)
+                    .Select(criteria => new QuestionCriteriaDTO { Criteria = criteria.Criteria, Point = criteria.Point })
+                    .ToList();
+                qPreview.CriteriaTotalPoint = qPreview.Criteria.Sum(criteria => criteria.Point);
+            }
+
             if (q.Title.Trim().Length > MaxQuestionTitleLength)
             {
                 result.Errors.Add($"Tiêu đề câu {qNum} dài {q.Title.Trim().Length} ký tự, vượt quá {MaxQuestionTitleLength} ký tự cho phép.");
@@ -476,16 +518,19 @@ public sealed class PaperSetService : IPaperSetService
             {
                 if (rubrics.Count > 0)
                 {
+                    qPreview.IsScoreMatched = false;
+                    qPreview.ScoreDifferenceMessage = $"Câu này chưa có tiêu chí trong file rubric nhưng được {q.Point:0.##}đ.";
                     result.Warnings.Add($"Câu '{q.Title}' ({q.Point:0.##}đ) chưa có tiêu chí chi tiết trong file rubric.");
                 }
             }
             else
             {
-                if (Math.Abs(q.Point - matchedRubric.TotalPoint) > 0.001m)
+                // Same rule as the create path: the criteria must add up to the question point.
+                if (Math.Abs(q.Point - qPreview.CriteriaTotalPoint) > 0.001m)
                 {
                     qPreview.IsScoreMatched = false;
-                    qPreview.ScoreDifferenceMessage = $"Điểm đề bài là {q.Point:0.##}đ nhưng tổng điểm rubric là {matchedRubric.TotalPoint:0.##}đ.";
-                    result.Warnings.Add($"Lệch điểm tại '{q.Title}': Đề bài là {q.Point:0.##}đ nhưng tổng rubric là {matchedRubric.TotalPoint:0.##}đ.");
+                    qPreview.ScoreDifferenceMessage = $"Điểm đề bài là {q.Point:0.##}đ nhưng tổng điểm tiêu chí rubric là {qPreview.CriteriaTotalPoint:0.##}đ.";
+                    result.Warnings.Add($"Lệch điểm tại '{q.Title}': Đề bài là {q.Point:0.##}đ nhưng tổng tiêu chí rubric là {qPreview.CriteriaTotalPoint:0.##}đ.");
                 }
             }
 
@@ -556,6 +601,34 @@ public sealed class PaperSetService : IPaperSetService
         var material = await FindAsync(id, ct);
         if (material is null) return Result<PaperSetMetadataDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
         if (files.Count == 0) return Result<PaperSetMetadataDTO>.Failure("At least one file is required.", "FILES_REQUIRED");
+
+        // A new rubric must agree with the questions it belongs to: the criteria of every
+        // question have to add up to exactly that question's point, so validate before uploading.
+        var rubricFile = files.FirstOrDefault(file => file.FileType == PaperSetFileType.AnswerRubric);
+        if (rubricFile is not null && rubricFile.Length > 0)
+        {
+            var rubricResult = PaperSetRubricParser.Parse(rubricFile.Content);
+            if (!rubricResult.IsSuccess)
+                return Result<PaperSetMetadataDTO>.Failure(
+                    $"The answer rubric could not be read: {rubricResult.Error}", rubricResult.ErrorCode);
+
+            var questions = await _dbContext.Questions
+                .AsNoTracking()
+                .Where(question => question.PaperSetId == material.PaperSetId)
+                .OrderBy(question => question.CreatedDay)
+                .ThenBy(question => question.Title)
+                .Select(question => new { question.Title, question.Point })
+                .ToListAsync(ct);
+
+            var rubrics = rubricResult.Data!;
+            var rubricValidation = ValidateRubricScores(questions.Select((question, index) =>
+                (question.Title, question.Point, index < rubrics.Count ? rubrics[index].TotalPoint : 0m)));
+
+            if (!rubricValidation.IsSuccess)
+                return Result<PaperSetMetadataDTO>.Failure(
+                    rubricValidation.Error!, rubricValidation.ErrorCode);
+        }
+
         var uploadResult = await UploadFilesAsync(material, files, ct);
         if (!uploadResult.IsSuccess) return Result<PaperSetMetadataDTO>.Failure(uploadResult.Error!, uploadResult.ErrorCode);
         try
@@ -698,11 +771,40 @@ public sealed class PaperSetService : IPaperSetService
             return Result.Failure("Each question must have a title, content, and non-negative point.", "INVALID_QUESTION");
 
         var tooLong = questions.FirstOrDefault(question => question.Title.Trim().Length > MaxQuestionTitleLength);
-        return tooLong is null
-            ? Result.Success()
-            : Result.Failure(
+        if (tooLong is not null)
+            return Result.Failure(
                 $"Question title must not exceed {MaxQuestionTitleLength} characters: '{tooLong.Title.Trim()[..50]}...'.",
                 "QUESTION_TITLE_TOO_LONG");
+
+        // A paper is graded on a 10-point scale: the points of all its questions must add up to 10.
+        var totalPoint = questions.Sum(question => question.Point);
+        return Math.Abs(totalPoint - 10m) > 0.001m
+            ? Result.Failure(
+                $"The total score of all questions must be 10, but it is {totalPoint:0.##}.",
+                "INVALID_TOTAL_QUESTION_SCORE")
+            : Result.Success();
+    }
+
+    /// <summary>
+    /// A rubric criterion is only usable when the criteria of a question add up to exactly the
+    /// point of that question; anything else means the rubric and the paper disagree on the scale.
+    /// </summary>
+    private static Result ValidateRubricScores(
+        IEnumerable<(string Title, decimal QuestionPoint, decimal CriteriaPoint)> criteriaTotals)
+    {
+        foreach (var (title, questionPoint, criteriaPoint) in criteriaTotals)
+        {
+            if (Math.Abs(criteriaPoint - questionPoint) <= 0.001m)
+                continue;
+
+            return Result.Failure(
+                criteriaPoint == 0m
+                    ? $"Question '{title}' has no criteria but is worth {questionPoint:0.##} points."
+                    : $"The criteria of question '{title}' add up to {criteriaPoint:0.##} but the question is worth {questionPoint:0.##}. They must be equal.",
+                "RUBRIC_SCORE_MISMATCH");
+        }
+
+        return Result.Success();
     }
 
     private static Result ValidateFiles(IEnumerable<MaterialFileUpload> files)
@@ -821,6 +923,107 @@ public sealed class PaperSetService : IPaperSetService
         question.DiagramId = diagramId;
         question.Diagram = diagram;
         question.UpdatedDay = VietnamTime.Now;
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Result<QuestionDTO>.Success(MapToQuestionDTO(question));
+    }
+
+    public async Task<Result<QuestionDTO>> UpdateQuestionAsync(
+        Guid questionId, UpdateQuestionRequest request, CancellationToken ct = default)
+    {
+        var question = await _dbContext.Questions
+            .Include(q => q.Diagram)
+            .Include(q => q.Criteria)
+            .FirstOrDefaultAsync(q => q.QuestionId == questionId, ct);
+
+        if (question is null)
+            return Result<QuestionDTO>.Failure("Question not found.", "QUESTION_NOT_FOUND");
+
+        var title = request.Title?.Trim();
+        if (title is not null && title.Length == 0)
+            return Result<QuestionDTO>.Failure("Question title must not be empty.", "INVALID_QUESTION");
+
+        if (title is not null && title.Length > MaxQuestionTitleLength)
+            return Result<QuestionDTO>.Failure(
+                $"Question title must not exceed {MaxQuestionTitleLength} characters.",
+                "QUESTION_TITLE_TOO_LONG");
+
+        if (request.Content is not null && string.IsNullOrWhiteSpace(request.Content))
+            return Result<QuestionDTO>.Failure("Question content must not be empty.", "INVALID_QUESTION");
+
+        if (request.Point is < 0)
+            return Result<QuestionDTO>.Failure("Question point cannot be negative.", "INVALID_QUESTION");
+
+        // The questions of a paper set share one 10-point scale: this question's new point
+        // plus every other question of the same paper set must still add up to exactly 10.
+        var otherQuestionsPoint = await _dbContext.Questions
+            .Where(q => q.PaperSetId == question.PaperSetId && q.QuestionId != questionId)
+            .SumAsync(q => q.Point, ct);
+
+        var totalPoint = otherQuestionsPoint + (request.Point ?? question.Point);
+        if (Math.Abs(totalPoint - 10m) > 0.001m)
+        {
+            return Result<QuestionDTO>.Failure(
+                $"The total score of all questions in this paper set must be 10, but it would be {totalPoint:0.##}.",
+                "INVALID_TOTAL_QUESTION_SCORE");
+        }
+
+        if (title is not null) question.Title = title;
+        if (request.Content is not null) question.Content = request.Content.Trim();
+        if (request.Point.HasValue) question.Point = request.Point.Value;
+        question.UpdatedDay = VietnamTime.Now;
+
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Result<QuestionDTO>.Success(MapToQuestionDTO(question));
+    }
+
+    public async Task<Result<QuestionDTO>> UpdateQuestionCriteriaAsync(
+        Guid questionId, UpdateQuestionCriteriaRequest request, CancellationToken ct = default)
+    {
+        var question = await _dbContext.Questions
+            .Include(q => q.Diagram)
+            .Include(q => q.Criteria)
+            .FirstOrDefaultAsync(q => q.QuestionId == questionId, ct);
+
+        if (question is null)
+            return Result<QuestionDTO>.Failure("Question not found.", "QUESTION_NOT_FOUND");
+
+        var criteria = request.Criteria ?? [];
+
+        if (criteria.Any(criterion => string.IsNullOrWhiteSpace(criterion.Criteria)))
+            return Result<QuestionDTO>.Failure(
+                "Every criterion must have a description.", "INVALID_QUESTION_CRITERIA");
+
+        if (criteria.Any(criterion => criterion.Point < 0))
+            return Result<QuestionDTO>.Failure(
+                "A criterion point cannot be negative.", "INVALID_QUESTION_CRITERIA");
+
+        // Same rule as an uploaded rubric: the criteria of a question add up to its point.
+        var criteriaValidation = ValidateRubricScores(
+            [(question.Title, question.Point, criteria.Sum(criterion => criterion.Point))]);
+
+        if (!criteriaValidation.IsSuccess)
+            return Result<QuestionDTO>.Failure(
+                criteriaValidation.Error!, criteriaValidation.ErrorCode);
+
+        // The sent list is the whole set of criteria for this question, so replace what is stored.
+        _dbContext.QuestionCriteria.RemoveRange(question.Criteria);
+
+        var newCriteria = criteria
+            .Select(criterion => new QuestionCriteria
+            {
+                Criteria = criterion.Criteria.Trim(),
+                Point = criterion.Point,
+                QuestionId = question.QuestionId,
+                Question = question
+            })
+            .ToList();
+
+        _dbContext.QuestionCriteria.AddRange(newCriteria);
+        question.Criteria = newCriteria;
+        question.UpdatedDay = VietnamTime.Now;
+
         await _dbContext.SaveChangesAsync(ct);
 
         return Result<QuestionDTO>.Success(MapToQuestionDTO(question));

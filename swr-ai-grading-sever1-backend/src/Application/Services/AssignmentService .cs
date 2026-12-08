@@ -533,7 +533,6 @@ public sealed class AssignmentService : IAssignmentService
                 "MONITOR_LINKED_TO_STUDENT");
         }
 
-        // Nor a submission they already graded in another grading session (e.g. round 1).
         var wasPreviouslyAssigned = await _db.Assignments
             .AsNoTracking()
             .AnyAsync(a =>

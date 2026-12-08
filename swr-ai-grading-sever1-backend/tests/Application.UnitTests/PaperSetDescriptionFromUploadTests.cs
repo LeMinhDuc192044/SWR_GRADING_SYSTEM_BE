@@ -99,14 +99,14 @@ public class PaperSetDescriptionFromUploadTests
             QuestionNumber = 1,
             Title = "Question 1: Software Functional Requirements",
             Content = "Write at least 6 functional requirements.",
-            Point = 1.5m
+            Point = 5m
         },
         new()
         {
             QuestionNumber = 2,
             Title = "Question 2: Context Diagram",
             Content = "Draw a context diagram for the UniEvent system.",
-            Point = 3m
+            Point = 5m
         }
     ];
 
