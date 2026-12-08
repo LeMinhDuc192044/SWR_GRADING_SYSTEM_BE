@@ -26,9 +26,12 @@ public sealed class StatusSyncService : IStatusSyncService
         _db = db;
     }
 
-    public async Task<Result<StatusSyncResultDto>> SyncAsync(CancellationToken ct = default)
+    public async Task<Result<StatusSyncResultDto>> SyncAsync(
+        CancellationToken ct = default, DateOnly? asOfDate = null)
     {
-        var today = VietnamTime.Today;
+        // The test endpoint passes asOfDate so the rules can be exercised for any day; the daily
+        // background run and POST /api/statuses/sync leave it null and get the real date.
+        var today = asOfDate ?? VietnamTime.Today;
         var utcNow = VietnamTime.Now;
         var result = new StatusSyncResultDto { Today = today };
 

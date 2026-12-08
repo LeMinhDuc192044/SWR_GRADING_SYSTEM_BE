@@ -25,4 +25,18 @@ public class StatusesController : ControllerBase
             ? Ok(ApiResponse.Success(result.Data))
             : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
     }
+
+    // Test helper: runs the same date driven rules but pretends the supplied date is today, so the
+    // transitions can be checked without waiting for the calendar:
+    // semester Active/Closed, examination Ongoing/Closed, examination session ENDED and assignment
+    // IN_PROGRESS/OVERDUE. Omit the date to fall back to the real Vietnam date.
+    [HttpPost("sync/test")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    public async Task<IActionResult> SyncForDate([FromQuery] DateOnly? date, CancellationToken ct)
+    {
+        var result = await _service.SyncAsync(ct, date);
+        return result.IsSuccess
+            ? Ok(ApiResponse.Success(result.Data))
+            : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+    }
 }

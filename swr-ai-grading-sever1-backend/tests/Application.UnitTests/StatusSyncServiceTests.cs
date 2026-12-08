@@ -244,4 +244,112 @@ public class StatusSyncServiceTests
         Assert.Equal(AssignmentStatus.IN_PROGRESS, assignment.Status);
         Assert.Empty(await db.Assignments.Where(a => a.Status == AssignmentStatus.OVERDUE).ToListAsync());
     }
+
+    [Fact]
+    public async Task AsOfDate_MovesSemesterToActiveOnSuppliedStartDate()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var start = Today.AddDays(10);
+        var semester = NewSemester(SemesterStatus.Upcoming, start, Today.AddDays(40));
+        db.Semesters.Add(semester);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: start);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(start, result.Data!.Today);
+        Assert.Equal(SemesterStatus.Active, semester.Status);
+        Assert.Equal(1, result.Data.SemestersUpdated);
+    }
+
+    [Fact]
+    public async Task AsOfDate_MovesSemesterToClosedAfterSuppliedEndDate()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var end = Today.AddDays(30);
+        var semester = NewSemester(SemesterStatus.Active, Today.AddDays(-10), end);
+        db.Semesters.Add(semester);
+        await db.SaveChangesAsync();
+
+        await new StatusSyncService(db).SyncAsync(asOfDate: end.AddDays(1));
+
+        Assert.Equal(SemesterStatus.Closed, semester.Status);
+    }
+
+    [Fact]
+    public async Task AsOfDate_EarlierThanRealToday_LeavesSemesterUpcoming()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var start = Today.AddDays(-5);
+        var semester = NewSemester(SemesterStatus.Upcoming, start, Today.AddDays(30));
+        db.Semesters.Add(semester);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: start.AddDays(-1));
+
+        Assert.Equal(SemesterStatus.Upcoming, semester.Status);
+        Assert.Equal(0, result.Data!.SemestersUpdated);
+    }
+
+    [Fact]
+    public async Task AsOfDate_MovesExaminationToOngoingOnSuppliedStartDate()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var start = Today.AddDays(7);
+        var examination = NewExamination(Guid.NewGuid(), ExaminationStatus.Draft, start, Today.AddDays(10));
+        db.Examinations.Add(examination);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: start);
+
+        Assert.Equal(ExaminationStatus.Ongoing, examination.Status);
+        Assert.Equal(1, result.Data!.ExaminationsUpdated);
+    }
+
+    [Fact]
+    public async Task AsOfDate_MovesExaminationToClosedAfterSuppliedEndDate()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var end = Today.AddDays(10);
+        var examination = NewExamination(
+            Guid.NewGuid(), ExaminationStatus.Ongoing, Today.AddDays(7), end);
+        db.Examinations.Add(examination);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: end.AddDays(1));
+
+        Assert.Equal(ExaminationStatus.Closed, examination.Status);
+        Assert.Equal(1, result.Data!.ExaminationsUpdated);
+    }
+
+    [Fact]
+    public async Task AsOfDate_MovesAssignmentBackToInProgressBeforeSuppliedDeadline()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var gradingSessionId = await SeedGradingSessionAsync(db, Today.AddDays(10));
+        var assignment = NewAssignment(gradingSessionId, AssignmentStatus.OVERDUE);
+        db.Assignments.Add(assignment);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: Today.AddDays(5));
+
+        Assert.Equal(AssignmentStatus.IN_PROGRESS, assignment.Status);
+        Assert.Equal(1, result.Data!.AssignmentsUpdated);
+    }
+
+    [Fact]
+    public async Task AsOfDate_MovesAssignmentToOverdueAfterSuppliedDeadline()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var deadline = Today.AddDays(10);
+        var gradingSessionId = await SeedGradingSessionAsync(db, deadline);
+        var assignment = NewAssignment(gradingSessionId, AssignmentStatus.IN_PROGRESS);
+        db.Assignments.Add(assignment);
+        await db.SaveChangesAsync();
+
+        var result = await new StatusSyncService(db).SyncAsync(asOfDate: deadline.AddDays(1));
+
+        Assert.Equal(AssignmentStatus.OVERDUE, assignment.Status);
+        Assert.Equal(1, result.Data!.AssignmentsUpdated);
+    }
 }
