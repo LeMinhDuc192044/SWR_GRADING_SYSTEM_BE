@@ -68,6 +68,9 @@ public class AppDbContext : DbContext, IApplicationDbContext
         builder.Entity<StudentExaminationSession>()
             .HasKey(join => new { join.StudentId, join.ExaminationSessionId });
 
+        builder.Entity<GradingSessionStudentSubmission>()
+            .HasKey(join => new { join.SubmissionId, join.GradingSessionId });
+
         builder.Entity<StudentExaminationSession>()
             .HasOne(join => join.Student)
             .WithMany()

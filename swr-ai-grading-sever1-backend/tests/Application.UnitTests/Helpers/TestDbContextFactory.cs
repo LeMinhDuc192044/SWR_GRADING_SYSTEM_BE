@@ -40,6 +40,9 @@ public class TestDbContext : DbContext, IApplicationDbContext
         builder.Entity<StudentExaminationSession>()
             .HasKey(ses => new { ses.StudentId, ses.ExaminationSessionId });
 
+        builder.Entity<GradingSessionStudentSubmission>()
+            .HasKey(join => new { join.SubmissionId, join.GradingSessionId });
+
         builder.Entity<StudentExaminationSession>()
             .HasOne(ses => ses.Student)
             .WithMany(s => s.StudentExaminationSessions)

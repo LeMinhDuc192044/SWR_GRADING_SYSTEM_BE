@@ -49,4 +49,5 @@ public class StudentSubmission
     public ICollection<SubmissionParsedAnswer> ParsedAnswers { get; set; } = [];
     public ICollection<SubmissionGradingHistory> SubmissionGradingHistories { get; set; } = [];
     public ICollection<Assignment> Assignments { get; set; } = [];
+    public ICollection<GradingSessionStudentSubmission> GradingSessionStudentSubmissions { get; set; } = [];
 }
