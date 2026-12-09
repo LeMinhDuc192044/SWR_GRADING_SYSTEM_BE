@@ -42,4 +42,5 @@ public class GradingSession
 
     [ForeignKey(nameof(ExaminationSessionId))]
     public ExaminationSession ExaminationSession { get; set; } = null!;
+    public ICollection<GradingSessionStudentSubmission> GradingSessionStudentSubmissions { get; set; } = [];
 }

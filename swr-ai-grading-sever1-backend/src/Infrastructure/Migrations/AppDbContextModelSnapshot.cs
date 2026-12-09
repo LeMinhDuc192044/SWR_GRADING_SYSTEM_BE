@@ -164,8 +164,7 @@ namespace Infrastructure.Migrations
 
                     b.Property<string>("Name")
                         .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)")
+                        .HasColumnType("text")
                         .HasColumnName("name");
 
                     b.HasKey("DiagramId");
@@ -344,6 +343,74 @@ namespace Infrastructure.Migrations
                     b.ToTable("examination_sessions");
                 });
 
+            modelBuilder.Entity("Domain.Entities.FailingCriteria", b =>
+                {
+                    b.Property<Guid>("FailingCriteriaId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("failing_criteria_id");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_date");
+
+                    b.Property<string>("FailingDescription")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("failing_description");
+
+                    b.Property<Guid>("FailingRubricId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("failing_rubric_id");
+
+                    b.HasKey("FailingCriteriaId");
+
+                    b.HasIndex("FailingRubricId");
+
+                    b.ToTable("failing_criteria");
+                });
+
+            modelBuilder.Entity("Domain.Entities.FailingRubric", b =>
+                {
+                    b.Property<Guid>("FailingRubricId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("failing_rubric_id");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_date");
+
+                    b.Property<Guid>("ExaminationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("examination_id");
+
+                    b.Property<string>("FileDescription")
+                        .HasColumnType("text")
+                        .HasColumnName("file_description");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<string>("FileUrl")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("file_url");
+
+                    b.Property<DateTime>("UpdatedDate")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_date");
+
+                    b.HasKey("FailingRubricId");
+
+                    b.HasIndex("ExaminationId");
+
+                    b.ToTable("failing_rubrics");
+                });
+
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
                 {
                     b.Property<Guid>("GradingSessionId")
@@ -390,6 +457,31 @@ namespace Infrastructure.Migrations
                     b.HasIndex("PaperSetId");
 
                     b.ToTable("grading_sessions");
+                });
+
+            modelBuilder.Entity("Domain.Entities.GradingSessionStudentSubmission", b =>
+                {
+                    b.Property<Guid>("SubmissionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("submission_id");
+
+                    b.Property<Guid>("GradingSessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("grading_session_id");
+
+                    b.Property<int>("GradingSessionType")
+                        .HasColumnType("integer")
+                        .HasColumnName("grading_session_type");
+
+                    b.Property<int>("SubmissionStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("submission_status");
+
+                    b.HasKey("SubmissionId", "GradingSessionId");
+
+                    b.HasIndex("GradingSessionId");
+
+                    b.ToTable("grading_session_student_submission");
                 });
 
             modelBuilder.Entity("Domain.Entities.PaperSet", b =>
@@ -983,6 +1075,28 @@ namespace Infrastructure.Migrations
                     b.Navigation("Semester");
                 });
 
+            modelBuilder.Entity("Domain.Entities.FailingCriteria", b =>
+                {
+                    b.HasOne("Domain.Entities.FailingRubric", "FailingRubric")
+                        .WithMany("FailingCriteria")
+                        .HasForeignKey("FailingRubricId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("FailingRubric");
+                });
+
+            modelBuilder.Entity("Domain.Entities.FailingRubric", b =>
+                {
+                    b.HasOne("Domain.Entities.Examination", "Examination")
+                        .WithMany("FailingRubrics")
+                        .HasForeignKey("ExaminationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Examination");
+                });
+
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
                 {
                     b.HasOne("Domain.Entities.ExaminationSession", "ExaminationSession")
@@ -996,6 +1110,25 @@ namespace Infrastructure.Migrations
                         .HasForeignKey("PaperSetId");
 
                     b.Navigation("ExaminationSession");
+                });
+
+            modelBuilder.Entity("Domain.Entities.GradingSessionStudentSubmission", b =>
+                {
+                    b.HasOne("Domain.Entities.GradingSession", "GradingSession")
+                        .WithMany("GradingSessionStudentSubmissions")
+                        .HasForeignKey("GradingSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.StudentSubmission", "StudentSubmission")
+                        .WithMany("GradingSessionStudentSubmissions")
+                        .HasForeignKey("SubmissionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("GradingSession");
+
+                    b.Navigation("StudentSubmission");
                 });
 
             modelBuilder.Entity("Domain.Entities.PaperSet", b =>
@@ -1202,6 +1335,8 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("Domain.Entities.Examination", b =>
                 {
+                    b.Navigation("FailingRubrics");
+
                     b.Navigation("PaperSets");
 
                     b.Navigation("StudentExaminations");
@@ -1216,9 +1351,16 @@ namespace Infrastructure.Migrations
                     b.Navigation("StudentSubmissions");
                 });
 
+            modelBuilder.Entity("Domain.Entities.FailingRubric", b =>
+                {
+                    b.Navigation("FailingCriteria");
+                });
+
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
                 {
                     b.Navigation("Assignments");
+
+                    b.Navigation("GradingSessionStudentSubmissions");
                 });
 
             modelBuilder.Entity("Domain.Entities.PaperSet", b =>
@@ -1249,6 +1391,8 @@ namespace Infrastructure.Migrations
                     b.Navigation("Application");
 
                     b.Navigation("Assignments");
+
+                    b.Navigation("GradingSessionStudentSubmissions");
 
                     b.Navigation("ParsedAnswers");
 
