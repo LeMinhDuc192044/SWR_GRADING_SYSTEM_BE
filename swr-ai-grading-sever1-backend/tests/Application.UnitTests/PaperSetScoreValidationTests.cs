@@ -34,15 +34,14 @@ public class PaperSetScoreValidationTests
             db);
     }
 
-    // The questions are already parsed by the caller, so the upload itself is not read;
-    // an answer template keeps the payload valid without needing a real question paper.
-    private static MaterialFileUpload TemplateFile()
+    // The questions are already parsed by the caller, so a rubric upload is not read here.
+    private static MaterialFileUpload RubricFile()
     {
-        var content = new MemoryStream(Encoding.UTF8.GetBytes("template"));
+        using var content = new MemoryStream(Encoding.UTF8.GetBytes("template"));
         return new MaterialFileUpload
         {
-            FileType = PaperSetFileType.AnswerTemplate,
-            FileName = "template.docx",
+            FileType = PaperSetFileType.AnswerRubric,
+            FileName = "rubric.xlsx",
             ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             Content = content,
             Length = content.Length
@@ -63,12 +62,39 @@ public class PaperSetScoreValidationTests
         };
 
         var result = await service.CreateAsync(
-            "Paper", null, questions, [TemplateFile()], Guid.NewGuid());
+            "Paper", null, questions, [RubricFile()], Guid.NewGuid());
 
         Assert.False(result.IsSuccess);
         Assert.Equal("INVALID_TOTAL_QUESTION_SCORE", result.ErrorCode);
         repository.Verify(
             r => r.AddAsync(It.IsAny<PaperSet>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateAsync_AnswerTemplateUpload_IsRejected()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var repository = new Mock<IPaperSetRepository>();
+        var service = CreateService(db, repository, new Mock<ISupabaseStorage>());
+        var content = new MemoryStream(Encoding.UTF8.GetBytes("template"));
+
+        var result = await service.CreateAsync(
+            "Paper",
+            null,
+            [new CreateQuestionInput { Title = "Question", Content = "Content", Point = 10m }],
+            [
+                new MaterialFileUpload
+                {
+                    FileType = PaperSetFileType.AnswerTemplate,
+                    FileName = "template.docx",
+                    Content = content,
+                    Length = content.Length
+                }
+            ],
+            Guid.NewGuid());
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_FILE_TYPE", result.ErrorCode);
     }
 }

@@ -32,7 +32,6 @@ public sealed class SemesterPaperSetDTO
     public DateTime UpdatedDate { get; set; }
     public string? FileQuestionDocs { get; set; }
     public string? FileAnswerRubric { get; set; }
-    public string? FileAnswerTemplate { get; set; }
 }
 
 public class CreateSemesterRequest

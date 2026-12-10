@@ -256,6 +256,10 @@ namespace Infrastructure.Migrations
                         .HasColumnType("character varying(5)")
                         .HasColumnName("examination_type");
 
+                    b.Property<Guid?>("GivenFileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("given_file_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -281,6 +285,8 @@ namespace Infrastructure.Migrations
                         .HasColumnName("updated_day");
 
                     b.HasKey("ExaminationId");
+
+                    b.HasIndex("GivenFileId");
 
                     b.HasIndex("SemesterId");
 
@@ -381,9 +387,8 @@ namespace Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_date");
 
-                    b.Property<Guid>("ExaminationId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("examination_id");
+                    b.Property<Guid?>("ExaminationId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("FileDescription")
                         .HasColumnType("text")
@@ -400,15 +405,66 @@ namespace Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("file_url");
 
-                    b.Property<DateTime>("UpdatedDate")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_date");
+                    b.Property<bool>("IsCurrent")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_current");
+
+                    b.Property<Guid>("UploadedById")
+                        .HasColumnType("uuid")
+                        .HasColumnName("uploaded_by_id");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
 
                     b.HasKey("FailingRubricId");
 
                     b.HasIndex("ExaminationId");
 
+                    b.HasIndex("UploadedById");
+
                     b.ToTable("failing_rubrics");
+                });
+
+            modelBuilder.Entity("Domain.Entities.GivenFile", b =>
+                {
+                    b.Property<Guid>("GivenFileId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("given_file_id");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_date");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("display_name");
+
+                    b.Property<bool>("IsCurrent")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_current");
+
+                    b.Property<string>("StoragePath")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("storage_path");
+
+                    b.Property<Guid>("UploadedById")
+                        .HasColumnType("uuid")
+                        .HasColumnName("uploaded_by_id");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("GivenFileId");
+
+                    b.HasIndex("UploadedById");
+
+                    b.ToTable("given_file");
                 });
 
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
@@ -507,10 +563,6 @@ namespace Infrastructure.Migrations
                     b.Property<string>("FileAnswerRubric")
                         .HasColumnType("text")
                         .HasColumnName("file_answer_rubric");
-
-                    b.Property<string>("FileAnswerTemplate")
-                        .HasColumnType("text")
-                        .HasColumnName("file_answer_template");
 
                     b.Property<string>("FileQuestionDocs")
                         .HasColumnType("text")
@@ -1040,11 +1092,17 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("Domain.Entities.Examination", b =>
                 {
+                    b.HasOne("Domain.Entities.GivenFile", "GivenFile")
+                        .WithMany("Examinations")
+                        .HasForeignKey("GivenFileId");
+
                     b.HasOne("Domain.Entities.Semester", "Semester")
                         .WithMany("Examinations")
                         .HasForeignKey("SemesterId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("GivenFile");
 
                     b.Navigation("Semester");
                 });
@@ -1088,13 +1146,28 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("Domain.Entities.FailingRubric", b =>
                 {
-                    b.HasOne("Domain.Entities.Examination", "Examination")
+                    b.HasOne("Domain.Entities.Examination", null)
                         .WithMany("FailingRubrics")
-                        .HasForeignKey("ExaminationId")
+                        .HasForeignKey("ExaminationId");
+
+                    b.HasOne("Domain.Entities.Staff", "UploadedBy")
+                        .WithMany("UploadedFailingRubrics")
+                        .HasForeignKey("UploadedById")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("Examination");
+                    b.Navigation("UploadedBy");
+                });
+
+            modelBuilder.Entity("Domain.Entities.GivenFile", b =>
+                {
+                    b.HasOne("Domain.Entities.Staff", "UploadedBy")
+                        .WithMany()
+                        .HasForeignKey("UploadedById")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UploadedBy");
                 });
 
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
@@ -1356,6 +1429,11 @@ namespace Infrastructure.Migrations
                     b.Navigation("FailingCriteria");
                 });
 
+            modelBuilder.Entity("Domain.Entities.GivenFile", b =>
+                {
+                    b.Navigation("Examinations");
+                });
+
             modelBuilder.Entity("Domain.Entities.GradingSession", b =>
                 {
                     b.Navigation("Assignments");
@@ -1412,6 +1490,8 @@ namespace Infrastructure.Migrations
             modelBuilder.Entity("Domain.Entities.Staff", b =>
                 {
                     b.Navigation("Assignments");
+
+                    b.Navigation("UploadedFailingRubrics");
 
                     b.Navigation("UploadedPaperSets");
 

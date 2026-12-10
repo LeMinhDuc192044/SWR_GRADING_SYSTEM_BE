@@ -76,7 +76,6 @@ public class AddPaperSetFilesRequest
 {
     public IFormFile? Question { get; set; }
     public IFormFile? AnswerRubric { get; set; }
-    public IFormFile? AnswerTemplate { get; set; }
 }
 
 public class CreatePaperSetRequest
@@ -89,7 +88,6 @@ public class CreatePaperSetRequest
     public List<CreateQuestionRequest> Questions { get; set; } = new();
     public IFormFile? Question { get; set; }
     public IFormFile? AnswerRubric { get; set; }
-    public IFormFile? AnswerTemplate { get; set; }
 }
 
 public sealed class CreatePaperSetsRequest
@@ -106,7 +104,6 @@ public sealed class CreatePaperSetItemRequest
     public List<CreateQuestionRequest> Questions { get; set; } = new();
     public IFormFile? Question { get; set; }
     public IFormFile? AnswerRubric { get; set; }
-    public IFormFile? AnswerTemplate { get; set; }
 }
 
 public sealed class CreatePaperSetInput

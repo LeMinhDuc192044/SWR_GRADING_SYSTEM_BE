@@ -28,15 +28,6 @@ public sealed class CreatePaperSetRequestValidator : AbstractValidator<CreatePap
             .When(request => request.AnswerRubric is not null)
             .WithMessage("Answer rubric file must be an Excel spreadsheet (.xls or .xlsx).");
 
-        RuleFor(request => request.AnswerTemplate)
-            .Must(file => HasNonEmptyContent(file))
-            .When(request => request.AnswerTemplate is not null)
-            .WithMessage("Answer template file must not be empty.");
-
-        RuleFor(request => request.AnswerTemplate)
-            .Must(file => HasExtension(file, ".doc", ".docx"))
-            .When(request => request.AnswerTemplate is not null)
-            .WithMessage("Answer template file must be a Word document (.doc or .docx).");
     }
 
     private static bool HasNonEmptyContent(IFormFile? file) => file is not null && file.Length > 0;

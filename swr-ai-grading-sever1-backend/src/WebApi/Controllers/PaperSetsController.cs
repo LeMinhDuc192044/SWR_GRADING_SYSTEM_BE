@@ -134,7 +134,7 @@ public sealed class PaperSetsController : ControllerBase
         [FromForm] CreatePaperSetRequest request,
         CancellationToken ct)
     {
-        var uploads = BuildUploads(request.Question, request.AnswerRubric, request.AnswerTemplate);
+        var uploads = BuildUploads(request.Question, request.AnswerRubric);
         if (!TryGetCurrentUserId(out var userId)) return Unauthorized(ApiResponse.Failure(401, "Không xác thực được danh tính người dùng.", "UNAUTHORIZED"));
         var result = await _service.CreateAsync(request.Description ?? string.Empty, request.ExaminationId, request.Questions.Select(ToQuestionInput).ToList(), uploads, userId, ct);
 
@@ -157,7 +157,7 @@ public sealed class PaperSetsController : ControllerBase
                Description = item.Description ?? string.Empty,
                ExaminationId = item.ExaminationId,
                Questions = item.Questions.Select(ToQuestionInput).ToList(),
-               Files = BuildUploads(item.Question, item.AnswerRubric, item.AnswerTemplate)
+               Files = BuildUploads(item.Question, item.AnswerRubric)
            })
            .ToList();
 
@@ -182,7 +182,7 @@ public sealed class PaperSetsController : ControllerBase
     {
         var result = await _service.AddFilesAsync(
             id,
-            BuildUploads(request.Question, request.AnswerRubric, request.AnswerTemplate),
+            BuildUploads(request.Question, request.AnswerRubric),
             ct);
 
         if (result.IsSuccess) return Ok(ApiResponse.Success(result.Data));
@@ -219,12 +219,11 @@ public sealed class PaperSetsController : ControllerBase
     }
 
     private static List<MaterialFileUpload> BuildUploads(
-        IFormFile? question, IFormFile? answerRubric, IFormFile? answerTemplate) =>
+        IFormFile? question, IFormFile? answerRubric) =>
         new[]
         {
             ToUpload(question, PaperSetFileType.Question),
-            ToUpload(answerRubric, PaperSetFileType.AnswerRubric),
-            ToUpload(answerTemplate, PaperSetFileType.AnswerTemplate)
+            ToUpload(answerRubric, PaperSetFileType.AnswerRubric)
         }
         .Where(upload => upload is not null)
         .Select(upload => upload!)
