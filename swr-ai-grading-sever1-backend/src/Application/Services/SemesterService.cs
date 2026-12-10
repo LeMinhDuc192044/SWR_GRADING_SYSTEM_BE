@@ -411,7 +411,7 @@ public class SemesterService : ISemesterService
 
 		// Collect the files before the rows are removed; http(s) values are external links.
 		var storagePaths = paperSets
-			.SelectMany(p => new[] { p.FileQuestionDocs, p.FileAnswerRubric, p.FileAnswerTemplate })
+			.SelectMany(p => new[] { p.FileQuestionDocs, p.FileAnswerRubric })
 			.Concat(submissions.Select(s => s.FileSubmissions))
 			.Concat(parsedAnswersToDelete.Select(p => p.ExtractedImageUrl))
 			.Where(path => !string.IsNullOrWhiteSpace(path)

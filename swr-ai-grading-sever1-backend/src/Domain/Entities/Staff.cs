@@ -21,4 +21,5 @@ public class Staff : User
     public ICollection<Assignment> Assignments { get; set; } = [];
     public ICollection<StudentSubmission> UploadedSubmissions { get; set; } = [];
     public ICollection<PaperSet> UploadedPaperSets { get; set; } = [];
+    public ICollection<FailingRubric> UploadedFailingRubrics { get; set; } = [];
 }

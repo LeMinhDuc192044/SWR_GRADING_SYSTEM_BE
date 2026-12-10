@@ -29,9 +29,6 @@ public class PaperSet
     [Column("file_answer_rubric")]
     public string? FileAnswerRubric { get; set; }
 
-    [Column("file_answer_template")]
-    public string? FileAnswerTemplate { get; set; }
-
     [Required]
     [Column("file_examination_type")]
     public PaperSetFileType FileType { get; set; }

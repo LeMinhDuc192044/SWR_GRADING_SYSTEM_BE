@@ -1,3 +1,4 @@
+
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -19,10 +20,6 @@ public class FailingRubric
     public DateTime CreatedDate { get; set; }
 
     [Required]
-    [Column("updated_date")]
-    public DateTime UpdatedDate { get; set; }
-
-    [Required]
     [MaxLength(255)]
     [Column("file_name")]
     public string FileName { get; set; } = string.Empty;
@@ -31,11 +28,19 @@ public class FailingRubric
     public string? FileDescription { get; set; }
 
     [Required]
-    [Column("examination_id")]
-    [ForeignKey(nameof(Examination))]
-    public Guid ExaminationId { get; set; }
+    [Column("version")]
+    public int Version { get; set; }
 
-    public Examination Examination { get; set; } = null!;
+    [Required]
+    [Column("is_current")]
+    public bool IsCurrent { get; set; }
+
+    [Required]
+    [Column("uploaded_by_id")]
+    public Guid UploadedById { get; set; }
+
+    [ForeignKey(nameof(UploadedById))]
+    public Staff UploadedBy { get; set; } = null!;
 
     public ICollection<FailingCriteria> FailingCriteria { get; set; } = [];
 }

@@ -43,12 +43,19 @@ public class Examination
     [Column("status")]
     public ExaminationStatus Status { get; set; }
 
+    [Column("given_file_id")]
+    public Guid? GivenFileId { get; set; }
+
+    [ForeignKey(nameof(GivenFileId))]
+    public GivenFile? GivenFile { get; set; }
+
     [Required]
     [Column("semester_id")]
     [ForeignKey(nameof(Semester))]
     public Guid SemesterId { get; set; }
 
     public Semester Semester { get; set; } = null!;
+
     public ICollection<PaperSet> PaperSets { get; set; } = [];
     public ICollection<ExaminationSession> StudentExaminations { get; set; } = [];
     public ICollection<FailingRubric> FailingRubrics { get; set; } = [];

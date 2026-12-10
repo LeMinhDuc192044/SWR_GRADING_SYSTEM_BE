@@ -59,13 +59,13 @@ public class WorkflowCreationRulesTests
         UpdatedDay = DateTime.UtcNow
     };
 
-    private static MaterialFileUpload TemplateFile()
+    private static MaterialFileUpload RubricFile()
     {
         var content = new MemoryStream(Encoding.UTF8.GetBytes("template"));
         return new MaterialFileUpload
         {
-            FileType = PaperSetFileType.AnswerTemplate,
-            FileName = "template.docx",
+            FileType = PaperSetFileType.AnswerRubric,
+            FileName = "rubric.xlsx",
             ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             Content = content,
             Length = content.Length
@@ -149,7 +149,7 @@ public class WorkflowCreationRulesTests
             PaperSetCode = "PS000001",
             Description = "SWR PE",
             TotalQuestions = 1,
-            FileType = PaperSetFileType.AnswerTemplate,
+            FileType = PaperSetFileType.Question,
             Status = PaperSetStatus.Used,
             ExaminationId = examination.ExaminationId,
             CreatedDate = DateTime.UtcNow,
@@ -197,7 +197,7 @@ public class WorkflowCreationRulesTests
                 CreateUnitOfWork().Object,
                 Mock.Of<IUserRepository>(),
                 db)
-            .CreateAsync("Paper", examination.ExaminationId, questions, [TemplateFile()], Guid.NewGuid());
+            .CreateAsync("Paper", examination.ExaminationId, questions, [RubricFile()], Guid.NewGuid());
 
         Assert.False(result.IsSuccess);
         Assert.Equal("EXAMINATION_NOT_OPEN", result.ErrorCode);

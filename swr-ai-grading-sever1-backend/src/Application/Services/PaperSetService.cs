@@ -827,7 +827,7 @@ public sealed class PaperSetService : IPaperSetService
         var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
         var validExtensions = file.FileType switch
         {
-            PaperSetFileType.Question or PaperSetFileType.AnswerTemplate => new[] { ".doc", ".docx" },
+            PaperSetFileType.Question => new[] { ".doc", ".docx" },
             PaperSetFileType.AnswerRubric => new[] { ".xls", ".xlsx" },
             _ => Array.Empty<string>()
         };
@@ -859,19 +859,36 @@ public sealed class PaperSetService : IPaperSetService
     private async Task<string> GenerateCodeAsync(CancellationToken ct) { do { var code = $"PS{Random.Shared.Next(0, 1_000_000):D6}"; if (!await _repository.IsCodeExistsAsync(code, ct)) return code; } while (true); }
     private static string NormalizeStorageSegment(string value) => value.Trim().Replace('/', '-').Replace('\\', '-');
 
-    // Fixed: AnswerRubric and AnswerTemplate previously both fell through to "AT",
-    // filing rubric files under an "answer template" folder segment.
     private static string GetTypeCode(PaperSetFileType type) => type switch
     {
         PaperSetFileType.Question => "EQ",
         PaperSetFileType.AnswerRubric => "AR",
-        PaperSetFileType.AnswerTemplate => "AT",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unknown paper set file type.")
     };
 
-    private static void SetPath(PaperSet m, PaperSetFileType type, string path) { if (type == PaperSetFileType.Question) m.FileQuestionDocs = path; else if (type == PaperSetFileType.AnswerRubric) m.FileAnswerRubric = path; else m.FileAnswerTemplate = path; }
-    private static Dictionary<PaperSetFileType, string> GetPaths(PaperSet m) => new[] { (PaperSetFileType.Question, m.FileQuestionDocs), (PaperSetFileType.AnswerRubric, m.FileAnswerRubric), (PaperSetFileType.AnswerTemplate, m.FileAnswerTemplate) }.
-    Where(x => x.Item2 is not null).ToDictionary(x => x.Item1, x => x.Item2!);
+    private static void SetPath(PaperSet material, PaperSetFileType type, string path)
+    {
+        switch (type)
+        {
+            case PaperSetFileType.Question:
+                material.FileQuestionDocs = path;
+                break;
+            case PaperSetFileType.AnswerRubric:
+                material.FileAnswerRubric = path;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(type), type, "Unknown paper set file type.");
+        }
+    }
+
+    private static Dictionary<PaperSetFileType, string> GetPaths(PaperSet material) =>
+        new[]
+        {
+            (PaperSetFileType.Question, material.FileQuestionDocs),
+            (PaperSetFileType.AnswerRubric, material.FileAnswerRubric)
+        }
+        .Where(file => file.Item2 is not null)
+        .ToDictionary(file => file.Item1, file => file.Item2!);
 
     public async Task<Result<IReadOnlyList<QuestionDTO>>> GetQuestionsByPaperSetIdAsync(Guid paperSetId, CancellationToken ct = default)
     {
