@@ -872,17 +872,17 @@ public sealed class ReportService : IReportService
             {
                 var staff = g.First().Staff;
                 var assignedCount = g.Count();
-                var completedCount = g.Count(a => a.Status == AssignmentStatus.GRADED || a.Status == AssignmentStatus.COMPLETED);
+                var completedCount = g.Count(a => a.Status == AssignmentStatus.COMPLETED);
                 var inProgressCount = g.Count(a => a.Status == AssignmentStatus.IN_PROGRESS);
                 var overdueCount = g.Count(a => a.Status == AssignmentStatus.OVERDUE ||
-                    (a.GradingSession.Deadline.HasValue && a.GradingSession.Deadline.Value < today && a.Status != AssignmentStatus.GRADED && a.Status != AssignmentStatus.COMPLETED));
+                    (a.GradingSession.Deadline.HasValue && a.GradingSession.Deadline.Value < today && a.Status != AssignmentStatus.COMPLETED));
 
                 var completionRate = assignedCount > 0
                     ? Math.Round((double)completedCount * 100.0 / assignedCount, 2, MidpointRounding.AwayFromZero)
                     : 0;
 
                 var lecturerScores = g
-                    .Where(a => a.Status == AssignmentStatus.GRADED || a.Status == AssignmentStatus.COMPLETED)
+                    .Where(a => a.Status == AssignmentStatus.COMPLETED)
                     .SelectMany(a => a.Submission.SubmissionGradingHistories)
                     .Where(h => h.EvaluationType == EvaluationType.Lecturer && h.TotalScore.HasValue)
                     .Select(h => h.TotalScore!.Value)
@@ -926,7 +926,7 @@ public sealed class ReportService : IReportService
 
         var totalMonitors = groupedByMonitor.Count;
         var totalAssignments = allAssignments.Count;
-        var totalCompleted = allAssignments.Count(a => a.Status == AssignmentStatus.GRADED || a.Status == AssignmentStatus.COMPLETED);
+        var totalCompleted = allAssignments.Count(a => a.Status == AssignmentStatus.COMPLETED);
         var overallCompletionRate = totalAssignments > 0
             ? Math.Round((double)totalCompleted * 100.0 / totalAssignments, 2, MidpointRounding.AwayFromZero)
             : 0;
@@ -1014,7 +1014,7 @@ public sealed class ReportService : IReportService
             .First();
 
         var assignment = submission.Assignments
-            .OrderByDescending(a => a.Status == AssignmentStatus.GRADED || a.Status == AssignmentStatus.COMPLETED)
+            .OrderByDescending(a => a.Status == AssignmentStatus.COMPLETED)
             .ThenByDescending(a => a.AssignedDate)
             .FirstOrDefault();
 

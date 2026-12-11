@@ -187,7 +187,6 @@ public class StatusSyncServiceTests
 
     [Theory]
     [InlineData(AssignmentStatus.COMPLETED)]
-    [InlineData(AssignmentStatus.GRADED)]
     public async Task FinishedAssignmentPastItsDeadline_KeepsItsStatus(AssignmentStatus status)
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

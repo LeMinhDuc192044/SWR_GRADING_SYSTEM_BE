@@ -136,7 +136,7 @@ public class AssignmentServiceTests
             GradingSessionId = round1.GradingSessionId,
             SubmissionId = sub1.SubmissionId,
             StaffId = monitor1.Id,
-            Status = AssignmentStatus.GRADED,
+            Status = AssignmentStatus.COMPLETED,
             AssignedDate = DateTime.UtcNow.AddDays(-3),
             UpdatedDate = DateTime.UtcNow.AddDays(-2)
         };
@@ -329,7 +329,7 @@ public class AssignmentServiceTests
         Assert.False(result.IsSuccess);
         Assert.Equal("INVALID_STATUS_TRANSITION", result.ErrorCode);
         var stored = await db.Assignments.SingleAsync(a => a.AssignmentId == assignmentId);
-        Assert.Equal(AssignmentStatus.GRADED, stored.Status);
+        Assert.Equal(AssignmentStatus.COMPLETED, stored.Status);
     }
 
     [Fact]

@@ -345,7 +345,7 @@ public class MonitorServiceTests
                 StaffId = m3.Id,
                 SubmissionId = Guid.NewGuid(),
                 GradingSessionId = Guid.NewGuid(),
-                Status = AssignmentStatus.GRADED
+                Status = AssignmentStatus.COMPLETED
             }
         );
         await db.SaveChangesAsync();

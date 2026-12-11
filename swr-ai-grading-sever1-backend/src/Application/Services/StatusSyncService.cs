@@ -114,11 +114,10 @@ public sealed class StatusSyncService : IStatusSyncService
     private async Task SyncAssignmentsAsync(
         DateOnly today, DateTime utcNow, StatusSyncResultDto result, CancellationToken ct)
     {
-        // A monitor who already finished grading keeps COMPLETED or GRADED, whatever the date is.
+        // A monitor who already finished grading keeps COMPLETED, whatever the date is.
         var assignments = await _db.Assignments
             .Include(a => a.GradingSession)
             .Where(a => a.Status != AssignmentStatus.COMPLETED
-                        && a.Status != AssignmentStatus.GRADED
                         && a.GradingSession.Deadline != null)
             .ToListAsync(ct);
 

@@ -1125,9 +1125,7 @@ public sealed class AssignmentService : IAssignmentService
 
     private static bool IsLocked(Assignment assignment)
     {
-        return assignment.Status is
-            AssignmentStatus.COMPLETED or
-            AssignmentStatus.GRADED;
+        return assignment.Status == AssignmentStatus.COMPLETED;
     }
 
     // =========================================================

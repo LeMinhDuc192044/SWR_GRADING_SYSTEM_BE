@@ -842,6 +842,210 @@
                 });
         }
 
+        // Students on the roster of one session, with the submission each one has in that session.
+        public async Task<Result<ExaminationSessionMissingSubmissionsDTO>> GetMissingSubmissionsAsync(
+            Guid examinationSessionId, CancellationToken ct = default)
+        {
+            var session = await _db.ExaminationSessions
+                .AsNoTracking()
+                .Where(s => s.ExaminationSessionId == examinationSessionId)
+                .Select(s => new { s.ExaminationSessionId, s.ExaminationCode })
+                .FirstOrDefaultAsync(ct);
+
+            if (session is null)
+                return Result<ExaminationSessionMissingSubmissionsDTO>.Failure(
+                    "Examination session not found.", "EXAMINATION_SESSION_NOT_FOUND");
+
+            var roster = await _db.StudentExaminationSessions
+                .AsNoTracking()
+                .Where(a => a.ExaminationSessionId == examinationSessionId)
+                .Select(a => new ExaminationSessionSubmissionStudentDTO
+                {
+                    StudentId = a.StudentId,
+                    StudentCode = a.Student.StudentCode,
+                    FullName = a.Student.FullName,
+                    Email = a.Student.Email
+                })
+                .OrderBy(s => s.StudentCode)
+                .ToListAsync(ct);
+
+            // A student can have more than one upload in a session; the first one counts.
+            var submissionByStudent = (await _db.StudentSubmissions
+                    .AsNoTracking()
+                    .Where(s => s.ExaminationSessionId == examinationSessionId)
+                    .Select(s => new { s.StudentId, s.SubmissionId })
+                    .ToListAsync(ct))
+                .GroupBy(s => s.StudentId)
+                .ToDictionary(g => g.Key, g => g.First().SubmissionId);
+
+            foreach (var student in roster)
+                student.SubmissionId = submissionByStudent.TryGetValue(student.StudentId, out var submissionId)
+                    ? submissionId
+                    : null;
+
+            var submitted = roster.Where(s => s.SubmissionId.HasValue).ToList();
+            var missing = roster.Where(s => !s.SubmissionId.HasValue).ToList();
+
+            return Result<ExaminationSessionMissingSubmissionsDTO>.Success(new ExaminationSessionMissingSubmissionsDTO
+            {
+                ExaminationSessionId = session.ExaminationSessionId,
+                ExaminationCode = session.ExaminationCode,
+                TotalStudents = roster.Count,
+                SubmittedCount = submitted.Count,
+                MissingCount = missing.Count,
+                SubmittedStudents = submitted,
+                MissingStudents = missing
+            });
+        }
+
+        // Adds the students of an Excel file (student code column) to the roster of one session.
+        // Only students enrolled in the semester of the session are added; every other row is reported.
+        public async Task<Result<ExaminationSessionStudentImportResultDTO>> ImportStudentsFromExcelAsync(
+            Guid examinationSessionId, Stream excelStream, CancellationToken ct = default)
+        {
+            var session = await _db.ExaminationSessions
+                .AsNoTracking()
+                .Where(s => s.ExaminationSessionId == examinationSessionId)
+                .Select(s => new { s.ExaminationSessionId, s.SemesterId })
+                .FirstOrDefaultAsync(ct);
+
+            if (session is null)
+                return Result<ExaminationSessionStudentImportResultDTO>.Failure(
+                    "Examination session not found.", "EXAMINATION_SESSION_NOT_FOUND");
+
+            IReadOnlyList<StudentCodeRow> rows;
+            try
+            {
+                rows = _excelReader.Read(excelStream);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Result<ExaminationSessionStudentImportResultDTO>.Failure(ex.Message, "INVALID_EXCEL_FILE");
+            }
+
+            if (rows.Count == 0)
+                return Result<ExaminationSessionStudentImportResultDTO>.Failure(
+                    "The Excel file contains no student codes.", "EXCEL_EMPTY");
+
+            var result = new ExaminationSessionStudentImportResultDTO
+            {
+                ExaminationSessionId = examinationSessionId,
+                TotalRows = rows.Count
+            };
+
+            // 1. Drop duplicates inside the file (keep the first one, report the rest).
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var uniqueRows = new List<StudentCodeRow>();
+            foreach (var row in rows)
+            {
+                var code = row.Code.Trim();
+                if (code.Length == 0)
+                {
+                    result.Errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = string.Empty,
+                        Message = "Student code is required."
+                    });
+                }
+                else if (seen.Add(code))
+                {
+                    uniqueRows.Add(new StudentCodeRow(row.RowNumber, code));
+                }
+                else
+                {
+                    result.Errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = code,
+                        Message = $"Duplicate student code '{code}' in the file; ignored."
+                    });
+                }
+            }
+
+            // 2. Look all codes up in one query (case-insensitive).
+            var codesUpper = uniqueRows.Select(r => r.Code.ToUpperInvariant()).ToList();
+            var found = await _db.Students
+                .AsNoTracking()
+                .Where(s => !s.IsDeleted && codesUpper.Contains(s.StudentCode.ToUpper()))
+                .Select(s => new
+                {
+                    s.Id,
+                    s.StudentCode,
+                    s.FullName,
+                    IsEnrolled = _db.StudentSemesters.Any(x => x.StudentId == s.Id && x.SemesterId == session.SemesterId)
+                })
+                .ToListAsync(ct);
+            var byCode = found
+                .GroupBy(s => s.StudentCode.ToUpperInvariant())
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var alreadyInSession = (await _db.StudentExaminationSessions
+                    .AsNoTracking()
+                    .Where(a => a.ExaminationSessionId == examinationSessionId)
+                    .Select(a => a.StudentId)
+                    .ToListAsync(ct))
+                .ToHashSet();
+
+            // 3. Add the valid rows, report the rest, but never stop.
+            foreach (var row in uniqueRows)
+            {
+                if (!byCode.TryGetValue(row.Code.ToUpperInvariant(), out var student))
+                {
+                    result.Errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = row.Code,
+                        Message = $"Student code '{row.Code}' does not exist."
+                    });
+                    continue;
+                }
+
+                if (!student.IsEnrolled)
+                {
+                    result.Errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = row.Code,
+                        Message = $"Student code '{row.Code}' is not enrolled in the semester of this examination session; ignored."
+                    });
+                    continue;
+                }
+
+                if (!alreadyInSession.Add(student.Id))
+                {
+                    result.Errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = row.Code,
+                        Message = $"Student code '{row.Code}' is already in this examination session; ignored."
+                    });
+                    continue;
+                }
+
+                _db.StudentExaminationSessions.Add(new StudentExaminationSession
+                {
+                    StudentId = student.Id,
+                    ExaminationSessionId = examinationSessionId
+                });
+                result.ImportedStudents.Add(new ExaminationSessionImportStudentDTO
+                {
+                    Row = row.RowNumber,
+                    StudentId = student.Id,
+                    StudentCode = student.StudentCode,
+                    FullName = student.FullName
+                });
+            }
+
+            result.ImportedCount = result.ImportedStudents.Count;
+            result.SkippedCount = result.Errors.Count;
+
+            if (result.ImportedCount > 0)
+                await _unitOfWork.SaveChangesAsync(ct);
+
+            return Result<ExaminationSessionStudentImportResultDTO>.Success(result);
+        }
+
         private static ExaminationSessionDTO Map(ExaminationSession session, IReadOnlyList<Guid>? studentIds = null) => new()
         {
             ExaminationSessionId = session.ExaminationSessionId,

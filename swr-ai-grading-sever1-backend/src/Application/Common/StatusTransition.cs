@@ -17,9 +17,8 @@ public static class StatusTransition
         new Dictionary<AssignmentStatus, AssignmentStatus[]>
         {
             [AssignmentStatus.IN_PROGRESS] = [AssignmentStatus.COMPLETED, AssignmentStatus.OVERDUE],
-            [AssignmentStatus.COMPLETED] = [AssignmentStatus.GRADED],
+            [AssignmentStatus.COMPLETED] = [],
             [AssignmentStatus.OVERDUE] = [AssignmentStatus.COMPLETED],
-            [AssignmentStatus.GRADED] = []
         };
 
     private static readonly IReadOnlyDictionary<PaperSetStatus, PaperSetStatus[]> PaperSetMap =

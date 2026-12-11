@@ -186,7 +186,7 @@ public class SubmissionGradingServiceTests
             GradingSessionId = session1.GradingSessionId,
             SubmissionId = submission.SubmissionId,
             StaffId = monitor1.Id,
-            Status = AssignmentStatus.GRADED,
+            Status = AssignmentStatus.COMPLETED,
             AssignedDate = DateTime.UtcNow.AddDays(-3),
             UpdatedDate = DateTime.UtcNow.AddDays(-2)
         };
@@ -305,6 +305,34 @@ public class SubmissionGradingServiceTests
     }
 
     [Fact]
+    public async Task Finalize_SubmissionOnReGrade_MovesOnToFinal()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, _, monitor2Id, pa1Id, _, _) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        // An approved appeal reopened the paper, so it sits on ReGrade before the second grading.
+        var submission = await db.StudentSubmissions.SingleAsync(s => s.SubmissionId == subId);
+        submission.Status = SubmissionStatus.ReGrade;
+        await db.SaveChangesAsync();
+
+        var draft = await service.ReviewAsync(subId, new ReviewGradingRequest
+        {
+            GeneralFeedback = "Re-grade feedback",
+            Items = [new ReviewItemRequest { ParsedAnswerId = pa1Id, Score = 4.5m }]
+        }, monitor2Id);
+        Assert.True(draft.IsSuccess, draft.Error);
+
+        var finalized = await service.FinalizeAsync(subId, draft.Data!.HistoryId, monitor2Id);
+        Assert.True(finalized.IsSuccess, finalized.Error);
+
+        // ReGrade is the last enum value, but the paper still moves on to Final.
+        var saved = await db.StudentSubmissions.AsNoTracking()
+            .SingleAsync(s => s.SubmissionId == subId);
+        Assert.Equal(SubmissionStatus.Final, saved.Status);
+    }
+
+    [Fact]
     public async Task ReviewAndFinalize_BlindRegradeMonitorGradesIndependentlyAndFinalizesSuccessfully()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
@@ -352,7 +380,7 @@ public class SubmissionGradingServiceTests
         Assert.False(secondFinalizeAttempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", secondFinalizeAttempt.ErrorCode);
 
-        // Monitor 1 cũng vẫn bị khóa vì Assignment 1 đã GRADED
+        // Monitor 1 cũng vẫn bị khóa vì Assignment 1 đã COMPLETED
         var monitor1Attempt = await service.FinalizeAsync(subId, updatedDraft.Data.HistoryId, monitor1Id);
         Assert.False(monitor1Attempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", monitor1Attempt.ErrorCode);
@@ -463,7 +491,7 @@ public class SubmissionGradingServiceTests
         Assert.Equal(draft.Data.HistoryId, officials[0].HistoryId);
         Assert.Equal(ApplicationStatus.COMPLETED,
             (await db.Applications.AsNoTracking().SingleAsync(a => a.Id == appeal.Id)).Status);
-        Assert.Equal(AssignmentStatus.GRADED,
+        Assert.Equal(AssignmentStatus.COMPLETED,
             (await db.Assignments.AsNoTracking().SingleAsync(a => a.AssignmentId == assignment.AssignmentId)).Status);
     }
 
@@ -512,7 +540,7 @@ public class SubmissionGradingServiceTests
         var storedHistory = await db.SubmissionGradingHistories.AsNoTracking()
             .SingleAsync(h => h.HistoryId == round1OfficialHistoryId);
         Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, storedHistory.Status);
-        Assert.Equal(AssignmentStatus.GRADED,
+        Assert.Equal(AssignmentStatus.COMPLETED,
             (await db.Assignments.AsNoTracking().SingleAsync(a => a.SubmissionId == subId && a.StaffId == monitor1Id)).Status);
         Assert.Equal(SubmissionStatus.Final,
             (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == subId)).Status);

@@ -33,6 +33,18 @@ public class SubmissionGradingController : ControllerBase
             ? ToResponse(await _grading.GradeWithAiAsync(submissionId, userId, ct))
             : Unauthorized(ApiResponse.Failure(StatusCodes.Status401Unauthorized, "Không xác thực được danh tính người dùng.", "UNAUTHORIZED"));
 
+    // Grades every unfinished assignment of the given monitor with AI, one submission at a time.
+    [HttpPost("~/api/monitors/{monitorId:guid}/grade-assigned")]
+    [Authorize(Roles = "Admin,Manager,Examiner,Monitor")]
+    public async Task<IActionResult> GradeAllAssigned(Guid monitorId, CancellationToken ct)
+    {
+        // A monitor may only grade their own work.
+        if (User.IsInRole("Monitor") && monitorId != CurrentUserId)
+            return Forbid();
+
+        return ToResponse(await _grading.GradeAllAssignedAsync(monitorId, ct));
+    }
+
     [HttpPost("lecturer")]
     public async Task<IActionResult> CreateLecturerGrading(Guid submissionId, [FromBody] CreateLecturerGradingRequest request, CancellationToken ct)
         => CurrentUserId is { } userId

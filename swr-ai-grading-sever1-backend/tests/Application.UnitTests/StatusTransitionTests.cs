@@ -65,14 +65,11 @@ public class StatusTransitionTests
     public void NonLinearStatusEnums_OnlyAllowExplicitTransitions()
     {
         Assert.True(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.COMPLETED));
-        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.GRADED));
+        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.COMPLETED));
         Assert.True(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.OVERDUE));
         Assert.True(StatusTransition.IsAllowed(AssignmentStatus.OVERDUE, AssignmentStatus.COMPLETED));
-        Assert.True(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.GRADED));
-        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.IN_PROGRESS, AssignmentStatus.GRADED));
         Assert.False(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.OVERDUE));
-        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.OVERDUE));
-        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.GRADED, AssignmentStatus.IN_PROGRESS));
+        Assert.False(StatusTransition.IsAllowed(AssignmentStatus.COMPLETED, AssignmentStatus.IN_PROGRESS));
 
         Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Processing, PaperSetStatus.Ready));
         Assert.True(StatusTransition.IsAllowed(PaperSetStatus.Processing, PaperSetStatus.Failed));

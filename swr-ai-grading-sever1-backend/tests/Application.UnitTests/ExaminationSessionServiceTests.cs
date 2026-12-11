@@ -444,4 +444,138 @@ public class ExaminationSessionServiceTests
         Assert.True(result.IsSuccess);
         Assert.Equal(new TimeOnly(9, 30), result.Data!.StartTime);
     }
+
+    [Fact]
+    public async Task GetMissingSubmissionsAsync_ReportsStudentsWithoutSubmission()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, _) = await SeedStudentsAsync(db, examinationId);
+
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+        var semesterId = await db.Examinations
+            .Where(e => e.ExaminationId == examinationId)
+            .Select(e => e.SemesterId)
+            .SingleAsync();
+
+        var missingStudent = CreateStudent("SE180003");
+        db.Students.Add(missingStudent);
+        db.StudentSemesters.Add(new StudentSemester
+        {
+            StudentId = missingStudent.Id,
+            SemesterId = semesterId,
+            StaffId = Guid.NewGuid()
+        });
+        db.StudentExaminationSessions.AddRange(
+            new StudentExaminationSession { StudentId = enrolledId, ExaminationSessionId = sessionId },
+            new StudentExaminationSession { StudentId = missingStudent.Id, ExaminationSessionId = sessionId });
+        db.StudentSubmissions.Add(new StudentSubmission
+        {
+            SubmissionId = Guid.NewGuid(),
+            FileSubmissions = "submission.pdf",
+            StudentId = enrolledId,
+            Status = SubmissionStatus.Submitted,
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow,
+            UploadedById = Guid.NewGuid(),
+            ExaminationSessionId = sessionId
+        });
+        await db.SaveChangesAsync();
+
+        var result = await CreateService(db).GetMissingSubmissionsAsync(sessionId);
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        var data = result.Data!;
+        Assert.Equal(2, data.TotalStudents);
+        Assert.Equal(1, data.SubmittedCount);
+        Assert.Equal(1, data.MissingCount);
+        Assert.Equal("ROOM_101", data.ExaminationCode);
+
+        var missing = Assert.Single(data.MissingStudents);
+        Assert.Equal("SE180003", missing.StudentCode);
+        Assert.Null(missing.SubmissionId);
+        Assert.Equal("SE180001", Assert.Single(data.SubmittedStudents).StudentCode);
+    }
+
+    [Fact]
+    public async Task GetMissingSubmissionsAsync_UnknownSession_ReturnsNotFound()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+
+        var result = await CreateService(db).GetMissingSubmissionsAsync(Guid.NewGuid());
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_SESSION_NOT_FOUND", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ImportStudentsFromExcelAsync_AddsEnrolledStudentAndReportsTheRest()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, _) = await SeedStudentsAsync(db, examinationId);
+
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+        var semesterId = await db.Examinations
+            .Where(e => e.ExaminationId == examinationId)
+            .Select(e => e.SemesterId)
+            .SingleAsync();
+
+        // This student is already on the roster.
+        db.StudentExaminationSessions.Add(new StudentExaminationSession
+        {
+            StudentId = enrolledId,
+            ExaminationSessionId = sessionId
+        });
+
+        var newStudent = CreateStudent("SE180004");
+        db.Students.Add(newStudent);
+        db.StudentSemesters.Add(new StudentSemester
+        {
+            StudentId = newStudent.Id,
+            SemesterId = semesterId,
+            StaffId = Guid.NewGuid()
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db,
+        [
+            new StudentCodeRow(2, "SE180004"),
+            new StudentCodeRow(3, "SE180002"), // enrolled in another semester
+            new StudentCodeRow(4, "SE180004"), // duplicate in the file
+            new StudentCodeRow(5, "SE180001"), // already in the session
+            new StudentCodeRow(6, "SE999999")  // does not exist
+        ]);
+
+        var result = await service.ImportStudentsFromExcelAsync(sessionId, new MemoryStream());
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        var data = result.Data!;
+        Assert.Equal(sessionId, data.ExaminationSessionId);
+        Assert.Equal(5, data.TotalRows);
+        Assert.Equal(1, data.ImportedCount);
+        Assert.Equal(4, data.SkippedCount);
+        Assert.Equal(4, data.ErrorCount);
+        Assert.Equal("SE180004", Assert.Single(data.ImportedStudents).StudentCode);
+
+        var roster = await db.StudentExaminationSessions
+            .Where(a => a.ExaminationSessionId == sessionId)
+            .Select(a => a.StudentId)
+            .ToListAsync();
+        Assert.Equal(2, roster.Count);
+        Assert.Contains(newStudent.Id, roster);
+    }
+
+    [Fact]
+    public async Task ImportStudentsFromExcelAsync_EmptyFile_ReturnsEmptyError()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        await SeedExaminationAsync(db);
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+
+        var result = await CreateService(db, []).ImportStudentsFromExcelAsync(sessionId, new MemoryStream());
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXCEL_EMPTY", result.ErrorCode);
+    }
 }

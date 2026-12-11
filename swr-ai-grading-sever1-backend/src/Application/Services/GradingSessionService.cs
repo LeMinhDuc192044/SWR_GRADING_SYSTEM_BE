@@ -209,6 +209,14 @@ public sealed class GradingSessionService : IGradingSessionService
                 .AsNoTracking()
                 .CountAsync(s => s.ExaminationSessionId == examinationSessionId, ct);
 
+        // A grading session with no paper to grade would stay empty, so it is refused.
+        if (numberSubmissions == 0)
+            return Result<GradingSessionDTO>.Failure(
+                request.Type == GradingSessionType.ReGrade
+                    ? "The examination session has no approved re-grade application to grade."
+                    : "The examination session has no submission to grade.",
+                "NO_SUBMISSION_IN_EXAMINATION_SESSION");
+
         var session = new GradingSession
         {
             ExaminationSessionId = examinationSessionId,
@@ -221,10 +229,116 @@ public sealed class GradingSessionService : IGradingSessionService
         };
 
         _db.GradingSessions.Add(session);
+
+        var linkedCount = await LinkSubmissionsAsync(session, ct);
+
+        // No paper could join (for example every approved paper was already re-graded once),
+        // so the session would stay empty and is refused.
+        if (linkedCount == 0)
+        {
+            _db.GradingSessions.Remove(session);
+            return Result<GradingSessionDTO>.Failure(
+                request.Type == GradingSessionType.ReGrade
+                    ? "The examination session has no approved re-grade application to grade."
+                    : "The examination session has no submission to grade.",
+                "NO_SUBMISSION_IN_EXAMINATION_SESSION");
+        }
+
+        // The linked papers are what the session covers.
+        session.NumberSubmissions = linkedCount;
+
         await _unitOfWork.SaveChangesAsync(ct);
 
         var counts = await CountSubmissionsAsync([session], ct);
         return Result<GradingSessionDTO>.Success(Map(session, counts));
+    }
+
+    // Every paper of the examination session joins the new grading session, and both the
+    // submission and the join row store the status that the paper has in that session.
+    // A paper already in a grading session cannot join another one, except that it can join
+    // one re-grade session, and only once. Returns how many papers joined.
+    private async Task<int> LinkSubmissionsAsync(GradingSession session, CancellationToken ct)
+    {
+        var examinationSessionId = session.ExaminationSessionId;
+
+        // Papers already linked to a grading session of this examination session.
+        var existingLinks = await (
+                from link in _db.GradingSessionStudentSubmissions
+                join gradingSession in _db.GradingSessions
+                    on link.GradingSessionId equals gradingSession.GradingSessionId
+                where gradingSession.ExaminationSessionId == examinationSessionId
+                select new { link.SubmissionId, link.GradingSessionType })
+            .AsNoTracking()
+            .ToListAsync(ct);
+
+        // Papers that only have an assignment (created before the join table was filled) count too.
+        var assignedLinks = await (
+                from assignment in _db.Assignments
+                join gradingSession in _db.GradingSessions
+                    on assignment.GradingSessionId equals gradingSession.GradingSessionId
+                where gradingSession.ExaminationSessionId == examinationSessionId
+                select new { assignment.SubmissionId, GradingSessionType = gradingSession.Type })
+            .AsNoTracking()
+            .ToListAsync(ct);
+
+        var knownLinks = existingLinks.Concat(assignedLinks).ToList();
+        var takenIds = knownLinks.Select(link => link.SubmissionId).ToHashSet();
+        var reGradedIds = knownLinks
+            .Where(link => link.GradingSessionType == GradingSessionType.ReGrade)
+            .Select(link => link.SubmissionId)
+            .ToHashSet();
+
+        var candidateQuery = _db.StudentSubmissions
+            .Where(submission => submission.ExaminationSessionId == examinationSessionId);
+
+        // A re-grade session covers only papers whose appeal was approved.
+        if (session.Type == GradingSessionType.ReGrade)
+        {
+            candidateQuery = candidateQuery.Where(submission => _db.Applications.Any(application =>
+                application.SubmissionId == submission.SubmissionId
+                && application.Status == ApplicationStatus.APPROVED));
+        }
+
+        var candidateIds = await candidateQuery
+            .OrderBy(submission => submission.CreatedDate)
+            .Select(submission => submission.SubmissionId)
+            .ToListAsync(ct);
+
+        candidateIds = session.Type == GradingSessionType.ReGrade
+            ? candidateIds.Where(id => !reGradedIds.Contains(id)).ToList()
+            : candidateIds.Where(id => !takenIds.Contains(id)).ToList();
+
+        if (candidateIds.Count == 0)
+            return 0;
+
+        var targetStatus = session.Type == GradingSessionType.ReGrade
+            ? SubmissionStatus.ReGrade
+            : SubmissionStatus.Grading;
+
+        var submissions = await _db.StudentSubmissions
+            .Where(submission => candidateIds.Contains(submission.SubmissionId))
+            .ToListAsync(ct);
+
+        var now = VietnamTime.Now;
+        foreach (var submission in submissions)
+        {
+            // Status moves forward only, so a paper that is already final keeps its status.
+            if (submission.Status < targetStatus)
+            {
+                submission.Status = targetStatus;
+                submission.UpdatedDate = now;
+            }
+
+            _db.GradingSessionStudentSubmissions.Add(new GradingSessionStudentSubmission
+            {
+                SubmissionId = submission.SubmissionId,
+                GradingSessionId = session.GradingSessionId,
+                GradingSessionType = session.Type,
+                SubmissionStatus = submission.Status
+            });
+        }
+
+        return submissions.Count;
     }
 
     public async Task<Result<GradingSessionDTO>> UpdateAsync(
@@ -281,6 +395,14 @@ public sealed class GradingSessionService : IGradingSessionService
         if (session is null)
             return Result.Failure("Grading session not found.", "GRADING_SESSION_NOT_FOUND");
 
+        // The papers of a deleted grading session leave it, so they can join another session.
+        var links = await _db.GradingSessionStudentSubmissions
+            .Where(link => link.GradingSessionId == gradingSessionId)
+            .ToListAsync(ct);
+
+        if (links.Count > 0)
+            _db.GradingSessionStudentSubmissions.RemoveRange(links);
+
         _db.GradingSessions.Remove(session);
         await _unitOfWork.SaveChangesAsync(ct);
         return Result.Success();
@@ -313,11 +435,10 @@ public sealed class GradingSessionService : IGradingSessionService
     // How many papers a grading session covers, and how many of them can still be assigned to it.
     private readonly record struct SessionCounts(int NumberSubmissions, int UnassignedSubmissions);
 
-    // Counts, for each grading session, the submissions it covers and the ones that can still be
-    // assigned to it: papers no assignment covers yet and papers another grading session has not
-    // taken. A paper already in another grading session is therefore not unassigned here.
-    // A re-grade session works differently: it covers only papers whose appeal was approved (those
-    // come from an earlier grading session), and only another re-grade session takes them away.
+    // Counts, for each grading session, the papers it covers and the ones that can still be
+    // assigned to it. The linked papers (GradingSessionStudentSubmission) are the source of truth:
+    // a session covers its linked papers, and a linked paper is unassigned until an assignment of
+    // this same grading session covers it.
     private async Task<Dictionary<Guid, SessionCounts>> CountSubmissionsAsync(
         IReadOnlyCollection<GradingSession> sessions,
         CancellationToken ct)
@@ -325,66 +446,39 @@ public sealed class GradingSessionService : IGradingSessionService
         if (sessions.Count == 0)
             return [];
 
-        var examinationSessionIds = sessions.Select(s => s.ExaminationSessionId).Distinct().ToList();
+        var gradingSessionIds = sessions.Select(s => s.GradingSessionId).ToList();
 
-        var submissionsByExaminationSession = (await _db.StudentSubmissions
-                .AsNoTracking()
-                .Where(s => s.ExaminationSessionId.HasValue && examinationSessionIds.Contains(s.ExaminationSessionId.Value))
-                .Select(s => new { s.SubmissionId, s.ExaminationSessionId })
-                .ToListAsync(ct))
-            .GroupBy(s => s.ExaminationSessionId!.Value)
-            .ToDictionary(g => g.Key, g => g.Select(x => x.SubmissionId).ToList());
-
-        // Every assignment of these examination sessions, whichever grading session holds it.
-        var assignments = await _db.Assignments
+        var links = await _db.GradingSessionStudentSubmissions
             .AsNoTracking()
-            .Where(a => a.Submission.ExaminationSessionId.HasValue
-                        && examinationSessionIds.Contains(a.Submission.ExaminationSessionId.Value))
-            .Select(a => new { a.SubmissionId, a.GradingSession.Type })
+            .Where(link => gradingSessionIds.Contains(link.GradingSessionId))
+            .Select(link => new { link.GradingSessionId, link.SubmissionId })
             .ToListAsync(ct);
 
-        var takenByAnyGradingSession = assignments
-            .Select(a => a.SubmissionId)
-            .ToHashSet();
-
-        var takenByReGradeSession = assignments
-            .Where(a => a.Type == GradingSessionType.ReGrade)
-            .Select(a => a.SubmissionId)
-            .ToHashSet();
-
-        // Only papers whose appeal was approved can be re-graded.
-        var approvedSubmissionIds = (await _db.Applications
+        var assignedPapers = (await _db.Assignments
                 .AsNoTracking()
-                .Where(application => application.Status == ApplicationStatus.APPROVED
-                                      && application.StudentSubmission.ExaminationSessionId.HasValue
-                                      && examinationSessionIds.Contains(application.StudentSubmission.ExaminationSessionId.Value))
-                .Select(application => application.SubmissionId)
+                .Where(assignment => gradingSessionIds.Contains(assignment.GradingSessionId))
+                .Select(assignment => new { assignment.GradingSessionId, assignment.SubmissionId })
                 .ToListAsync(ct))
+            .Select(assignment => (assignment.GradingSessionId, assignment.SubmissionId))
             .ToHashSet();
 
         var result = new Dictionary<Guid, SessionCounts>();
         foreach (var session in sessions)
         {
-            var submissions = submissionsByExaminationSession.GetValueOrDefault(session.ExaminationSessionId);
-            if (submissions is null)
+            var linkedPapers = links
+                .Where(link => link.GradingSessionId == session.GradingSessionId)
+                .ToList();
+
+            // A session created before the join table was filled keeps its stored count.
+            if (linkedPapers.Count == 0)
             {
                 result[session.GradingSessionId] = new SessionCounts(session.NumberSubmissions, 0);
                 continue;
             }
 
-            if (session.Type == GradingSessionType.ReGrade)
-            {
-                var reGradable = submissions.Where(approvedSubmissionIds.Contains).ToList();
-
-                result[session.GradingSessionId] = new SessionCounts(
-                    reGradable.Count,
-                    reGradable.Count(id => !takenByReGradeSession.Contains(id)));
-                continue;
-            }
-
             result[session.GradingSessionId] = new SessionCounts(
-                session.NumberSubmissions,
-                submissions.Count(id => !takenByAnyGradingSession.Contains(id)));
+                linkedPapers.Count,
+                linkedPapers.Count(link => !assignedPapers.Contains((link.GradingSessionId, link.SubmissionId))));
         }
 
         return result;

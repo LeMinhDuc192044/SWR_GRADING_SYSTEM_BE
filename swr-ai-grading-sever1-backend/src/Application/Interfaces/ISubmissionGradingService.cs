@@ -14,6 +14,9 @@ public interface ISubmissionGradingService
     Task<Result<GradingHistoryDTO>> GradeWithAiAsync(
         Guid submissionId, Guid currentUserId, CancellationToken ct = default);
 
+    Task<Result<BulkGradeResultDto>> GradeAllAssignedAsync(
+        Guid monitorId, CancellationToken ct = default);
+
     Task<Result<GradingHistoryDTO>> CreateLecturerGradingAsync(
         Guid submissionId, CreateLecturerGradingRequest request, Guid currentUserId, CancellationToken ct = default);
 
