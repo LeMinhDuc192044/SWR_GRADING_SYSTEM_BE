@@ -82,6 +82,52 @@ public sealed class ExaminationSessionsController : ControllerBase
         return ResultResponse(result);
     }
 
+    // How many and which students of the session have no submission yet.
+    [HttpGet("~/api/examination-sessions/{examinationSessionId:guid}/missing-submissions")]
+    [Authorize(Roles = "Admin,Examiner,Manager,Monitor")]
+    public async Task<IActionResult> GetMissingSubmissions(Guid examinationSessionId, CancellationToken ct)
+    {
+        var result = await _service.GetMissingSubmissionsAsync(examinationSessionId, ct);
+        return result.IsSuccess
+            ? Ok(ApiResponse.Success(result.Data))
+            : NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode));
+    }
+
+    // Adds the students of an Excel file (student code column) to the roster of the session.
+    [HttpPost("~/api/examination-sessions/{examinationSessionId:guid}/students/import-excel")]
+    [Authorize(Roles = "Admin,Examiner")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> ImportStudentsFromExcel(
+        Guid examinationSessionId, IFormFile? file, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
+        if (!Path.GetExtension(file.FileName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+            return BadRequest(ApiResponse.Failure(400, "Only .xlsx files are supported.", "INVALID_FILE_FORMAT"));
+        if (file.Length > 5 * 1024 * 1024)
+            return BadRequest(ApiResponse.Failure(400, "The Excel file must be between 1 byte and 5 MB.", "FILE_SIZE_LIMIT"));
+
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer, ct);
+
+        var result = await _service.ImportStudentsFromExcelAsync(examinationSessionId, buffer, ct);
+        if (!result.IsSuccess)
+            return result.ErrorCode == "EXAMINATION_SESSION_NOT_FOUND"
+                ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+                : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+
+        // Some rows were skipped: the valid rows are saved, but the call reports HTTP 400
+        // and keeps the detail of every skipped row.
+        if (result.Data!.Errors.Count > 0)
+            return BadRequest(ApiResponse.FailureWithData(
+                result.Data,
+                400,
+                "Some rows could not be imported.",
+                "IMPORT_COMPLETED_WITH_ERRORS"));
+
+        return Ok(ApiResponse.Success(result.Data));
+    }
+
     [HttpGet("~/api/examination-sessions/{examinationSessionId:guid}/results")]
     [Authorize(Roles = "Admin,Examiner,Manager,Monitor")]
     public async Task<IActionResult> GetResults(Guid examinationSessionId, CancellationToken ct)

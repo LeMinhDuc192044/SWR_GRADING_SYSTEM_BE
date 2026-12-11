@@ -24,6 +24,7 @@ public interface IApplicationDbContext
     DbSet<SubmissionGradingHistory> SubmissionGradingHistories { get; }
     DbSet<SubmissionItemDetail> SubmissionItemDetails { get; }
     DbSet<GradingSession> GradingSessions { get; }
+    DbSet<GradingSessionStudentSubmission> GradingSessionStudentSubmissions { get; }
     DbSet<Assignment> Assignments { get; }
     DbSet<Domain.Entities.Application> Applications { get; }
     DbSet<AiModel> AiModels { get; }

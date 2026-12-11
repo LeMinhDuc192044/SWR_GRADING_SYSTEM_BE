@@ -305,6 +305,34 @@ public class SubmissionGradingServiceTests
     }
 
     [Fact]
+    public async Task Finalize_SubmissionOnReGrade_MovesOnToFinal()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, _, monitor2Id, pa1Id, _, _) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        // An approved appeal reopened the paper, so it sits on ReGrade before the second grading.
+        var submission = await db.StudentSubmissions.SingleAsync(s => s.SubmissionId == subId);
+        submission.Status = SubmissionStatus.ReGrade;
+        await db.SaveChangesAsync();
+
+        var draft = await service.ReviewAsync(subId, new ReviewGradingRequest
+        {
+            GeneralFeedback = "Re-grade feedback",
+            Items = [new ReviewItemRequest { ParsedAnswerId = pa1Id, Score = 4.5m }]
+        }, monitor2Id);
+        Assert.True(draft.IsSuccess, draft.Error);
+
+        var finalized = await service.FinalizeAsync(subId, draft.Data!.HistoryId, monitor2Id);
+        Assert.True(finalized.IsSuccess, finalized.Error);
+
+        // ReGrade is the last enum value, but the paper still moves on to Final.
+        var saved = await db.StudentSubmissions.AsNoTracking()
+            .SingleAsync(s => s.SubmissionId == subId);
+        Assert.Equal(SubmissionStatus.Final, saved.Status);
+    }
+
+    [Fact]
     public async Task ReviewAndFinalize_BlindRegradeMonitorGradesIndependentlyAndFinalizesSuccessfully()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

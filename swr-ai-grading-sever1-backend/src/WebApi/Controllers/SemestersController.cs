@@ -169,6 +169,15 @@ public class SemestersController : ControllerBase
                 ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
                 : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
 
+        // Some rows failed (duplicate, unknown code and so on): the valid rows are imported, but the
+        // call reports the failure with HTTP 400 and keeps the detail of every bad row.
+        if (result.Data!.Errors.Count > 0)
+            return BadRequest(ApiResponse.FailureWithData(
+                result.Data,
+                400,
+                "Some rows could not be imported.",
+                "IMPORT_COMPLETED_WITH_ERRORS"));
+
         return Ok(ApiResponse.Success(result.Data));
     }
 

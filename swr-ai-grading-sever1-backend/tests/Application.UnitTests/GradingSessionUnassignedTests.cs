@@ -55,6 +55,16 @@ public class GradingSessionUnassignedTests
         SubmissionId = submissionId
     };
 
+    private static GradingSessionStudentSubmission Link(
+        GradingSession gradingSession,
+        StudentSubmission submission) => new()
+    {
+        SubmissionId = submission.SubmissionId,
+        GradingSessionId = gradingSession.GradingSessionId,
+        GradingSessionType = gradingSession.Type,
+        SubmissionStatus = submission.Status
+    };
+
     private static Assignment CreateAssignment(Guid gradingSessionId, Guid submissionId) => new()
     {
         AssignmentId = Guid.NewGuid(),
@@ -94,7 +104,7 @@ public class GradingSessionUnassignedTests
             CreateSubmission(student.Id, otherExaminationSessionId)
         };
 
-        // Partly assigned, completely unassigned, and fully assigned.
+        // Partly assigned, a session with no linked paper, and fully assigned.
         var partlyAssigned = CreateGradingSession(examinationSessionId, "Partly assigned");
         var untouched = CreateGradingSession(examinationSessionId, "Untouched");
         var complete = CreateGradingSession(otherExaminationSessionId, "Complete");
@@ -102,6 +112,12 @@ public class GradingSessionUnassignedTests
         db.Students.Add(student);
         db.StudentSubmissions.AddRange(submissions);
         db.GradingSessions.AddRange(partlyAssigned, untouched, complete);
+        // The link table says which papers a session covers.
+        db.GradingSessionStudentSubmissions.AddRange(
+            Link(partlyAssigned, submissions[0]),
+            Link(partlyAssigned, submissions[1]),
+            Link(partlyAssigned, submissions[2]),
+            Link(complete, submissions[3]));
         db.Assignments.AddRange(
             new Assignment
             {
@@ -131,13 +147,15 @@ public class GradingSessionUnassignedTests
 
         Assert.Equal(3, page.TotalCount);
         var byId = page.Items.ToDictionary(s => s.GradingSessionId);
+        // Three linked papers, one of them assigned, so two are still unassigned.
+        Assert.Equal(3, byId[partlyAssigned.GradingSessionId].NumberSubmissions);
         Assert.Equal(2, byId[partlyAssigned.GradingSessionId].UnassignedSubmissions);
-        // One of the three papers already belongs to 'Partly assigned', so it is not unassigned here.
-        Assert.Equal(2, byId[untouched.GradingSessionId].UnassignedSubmissions);
+        // A session with no linked paper counts nothing.
+        Assert.Equal(0, byId[untouched.GradingSessionId].NumberSubmissions);
+        Assert.Equal(0, byId[untouched.GradingSessionId].UnassignedSubmissions);
+        // Its only paper is already assigned.
+        Assert.Equal(1, byId[complete.GradingSessionId].NumberSubmissions);
         Assert.Equal(0, byId[complete.GradingSessionId].UnassignedSubmissions);
-
-        // The stored total is untouched by the new field.
-        Assert.All(page.Items, s => Assert.Equal(0, s.NumberSubmissions));
     }
 
     [Fact]
@@ -171,6 +189,13 @@ public class GradingSessionUnassignedTests
         db.Students.Add(student);
         db.StudentSubmissions.AddRange(submissions);
         db.GradingSessions.AddRange(normal, reGrade);
+        // The normal session covers all three papers; the re-grade session covers two of them.
+        db.GradingSessionStudentSubmissions.AddRange(
+            Link(normal, submissions[0]),
+            Link(normal, submissions[1]),
+            Link(normal, submissions[2]),
+            Link(reGrade, submissions[0]),
+            Link(reGrade, submissions[1]));
         // Two of the three papers were appealed successfully; the third one cannot be re-graded.
         db.Applications.AddRange(
             CreateApprovedApplication(student.Id, submissions[0].SubmissionId),
@@ -185,14 +210,14 @@ public class GradingSessionUnassignedTests
         var page = await service.GetAllAsync(new PagedRequest { Page = 1, PageSize = 10 });
         var byId = page.Items.ToDictionary(s => s.GradingSessionId);
 
-        // A normal grading session only takes papers that are in no grading session at all.
-        Assert.Equal(1, byId[normal.GradingSessionId].UnassignedSubmissions);
+        // The normal session covers three papers, but only one of them has an assignment.
+        Assert.Equal(3, byId[normal.GradingSessionId].NumberSubmissions);
+        Assert.Equal(2, byId[normal.GradingSessionId].UnassignedSubmissions);
 
-        // A re-grade session covers only the approved appeals, so the third paper is not counted.
+        // A re-grade session covers only the two approved appeals.
         Assert.Equal(2, byId[reGrade.GradingSessionId].NumberSubmissions);
 
-        // It re-grades papers from the earlier normal session, so those stay unassigned; only
-        // papers taken by another re-grade session are excluded.
+        // One of those two papers already has an assignment in the re-grade session.
         Assert.Equal(1, byId[reGrade.GradingSessionId].UnassignedSubmissions);
     }
 }

@@ -21,6 +21,22 @@ public sealed class ApiResponse<T>
         Data = data
     };
 
+    // A failure that still carries data, for a batch call that partly succeeded.
+    public static ApiResponse<T> FailureWithData(
+        T? data,
+        int code,
+        string message,
+        string? errorCode = null,
+        object? errors = null) => new()
+    {
+        Status = "fail",
+        Code = code,
+        ErrorCode = errorCode,
+        Message = message,
+        Errors = errors,
+        Data = data
+    };
+
     public static ApiResponse<T> Failure(
         int code,
         string message,
@@ -42,6 +58,14 @@ public static class ApiResponse
 {
     public static ApiResponse<object?> Success(object? data, int code = 200, string message = "Thành công") =>
         ApiResponse<object?>.Success(data, code, message);
+
+    public static ApiResponse<object?> FailureWithData(
+        object? data,
+        int code,
+        string message,
+        string? errorCode = null,
+        object? errors = null) =>
+        ApiResponse<object?>.FailureWithData(data, code, message, errorCode, errors);
 
     public static ApiResponse<object?> Failure(
         int code,

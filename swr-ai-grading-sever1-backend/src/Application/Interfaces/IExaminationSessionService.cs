@@ -26,4 +26,13 @@ public interface IExaminationSessionService
         Guid examinationSessionId,
         AssignStudentsToExaminationSessionRequest request,
         CancellationToken ct = default);
+
+    Task<Result<ExaminationSessionMissingSubmissionsDTO>> GetMissingSubmissionsAsync(
+        Guid examinationSessionId,
+        CancellationToken ct = default);
+
+    Task<Result<ExaminationSessionStudentImportResultDTO>> ImportStudentsFromExcelAsync(
+        Guid examinationSessionId,
+        Stream excelStream,
+        CancellationToken ct = default);
 }

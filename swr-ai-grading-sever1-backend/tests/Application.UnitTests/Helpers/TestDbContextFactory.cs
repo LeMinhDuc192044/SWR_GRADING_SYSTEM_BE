@@ -28,6 +28,7 @@ public class TestDbContext : DbContext, IApplicationDbContext
     public DbSet<SubmissionGradingHistory> SubmissionGradingHistories => Set<SubmissionGradingHistory>();
     public DbSet<SubmissionItemDetail> SubmissionItemDetails => Set<SubmissionItemDetail>();
     public DbSet<GradingSession> GradingSessions => Set<GradingSession>();
+    public DbSet<GradingSessionStudentSubmission> GradingSessionStudentSubmissions => Set<GradingSessionStudentSubmission>();
     public DbSet<Assignment> Assignments => Set<Assignment>();
     public DbSet<Domain.Entities.Application> Applications => Set<Domain.Entities.Application>();
     public DbSet<AiModel> AiModels => Set<AiModel>();
