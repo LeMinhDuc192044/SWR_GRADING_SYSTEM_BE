@@ -195,6 +195,65 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         return await ReloadAsync(history.HistoryId, ct);
     }
 
+    // ---------------------------------------------------------------- bulk AI grading
+    public async Task<Result<BulkGradeResultDto>> GradeAllAssignedAsync(
+        Guid monitorId, CancellationToken ct = default)
+    {
+        if (!await _db.Staff.AsNoTracking().AnyAsync(s => s.Id == monitorId, ct))
+            return Result<BulkGradeResultDto>.Failure("Monitor not found.", "MONITOR_NOT_FOUND");
+
+        // Only the monitor's unfinished work: a completed assignment is already graded.
+        var assignments = await _db.Assignments.AsNoTracking()
+            .Where(a => a.StaffId == monitorId)
+            .Where(a => a.Status != AssignmentStatus.COMPLETED)
+            .OrderBy(a => a.AssignedDate)
+            .ToListAsync(ct);
+
+        // A hand-over gives the same submission more than one assignment: grade it once, newest first.
+        var targets = assignments
+            .GroupBy(a => a.SubmissionId)
+            .Select(g => g.OrderByDescending(a => a.AssignedDate).First())
+            .ToList();
+
+        var result = new BulkGradeResultDto { MonitorId = monitorId, Total = targets.Count };
+
+        foreach (var assignment in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var grade = await GradeWithAiAsync(assignment.SubmissionId, monitorId, ct);
+
+            result.Items.Add(new BulkGradeItemDto
+            {
+                AssignmentId = assignment.AssignmentId,
+                SubmissionId = assignment.SubmissionId,
+                Success = grade.IsSuccess,
+                HistoryId = grade.Data?.HistoryId,
+                TotalScore = grade.Data?.TotalScore,
+                Error = grade.Error,
+                ErrorCode = grade.ErrorCode
+            });
+
+            if (grade.IsSuccess)
+            {
+                result.Graded++;
+                continue;
+            }
+
+            result.Failed++;
+
+            // Out of AI quota or tokens: every later submission would fail the same way, so stop.
+            if (grade.ErrorCode is "AI_QUOTA_EXCEEDED" or "AI_TOKEN_LIMIT")
+            {
+                result.StoppedEarly = true;
+                result.StoppedReason = grade.Error;
+                break;
+            }
+        }
+
+        return Result<BulkGradeResultDto>.Success(result);
+    }
+
     // ---------------------------------------------------------------- monitor review
     public async Task<Result<GradingHistoryDTO>> ReviewAsync(
         Guid submissionId, ReviewGradingRequest request, Guid currentUserId, CancellationToken ct = default)
