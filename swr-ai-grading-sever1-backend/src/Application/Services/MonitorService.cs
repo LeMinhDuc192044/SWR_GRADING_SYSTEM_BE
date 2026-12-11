@@ -308,7 +308,7 @@ public sealed class MonitorService : IMonitorService
                 CreatedDay = s.CreatedDay,
                 UpdatedDay = s.UpdatedDay,
                 InProgressCount = s.Assignments.Count(a => a.Status == AssignmentStatus.IN_PROGRESS),
-                CompletedCount = s.Assignments.Count(a => a.Status == AssignmentStatus.GRADED || a.Status == AssignmentStatus.COMPLETED),
+                CompletedCount = s.Assignments.Count(a => a.Status == AssignmentStatus.COMPLETED),
                 AssignedCount = s.Assignments.Count,
                 IsBusy = s.Assignments.AsQueryable().Any(isBusyAssignment),
                 WorkingStatus = s.Assignments.AsQueryable().Any(isBusyAssignment) ? "BUSY" : "AVAILABLE"

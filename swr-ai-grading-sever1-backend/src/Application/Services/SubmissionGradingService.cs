@@ -522,7 +522,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                 history.Status = SubmissionGradingHistoryStatus.OFFICIAL;
 
                 var assignment = access.Data!;
-                assignment.Status = AssignmentStatus.GRADED;
+                assignment.Status = AssignmentStatus.COMPLETED;
                 assignment.UpdatedDate = VietnamTime.Now;
 
                 // The official grade closes the grading of this submission.
@@ -614,7 +614,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         if (!stillOfficial)
         {
             var assignment = access.Data!;
-            if (assignment.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED)
+            if (assignment.Status == AssignmentStatus.COMPLETED)
             {
                 assignment.Status = AssignmentStatus.IN_PROGRESS;
                 assignment.UpdatedDate = VietnamTime.Now;
@@ -768,7 +768,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         var hasPriorAssignment = otherAssignments.Any(a =>
             a.AssignedDate < currentAssignment.AssignedDate
             || (a.AssignedDate == currentAssignment.AssignedDate
-                && (a.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED
+                && (a.Status == AssignmentStatus.COMPLETED
                     || (currentSessionCreated.HasValue
                         && a.GradingSession is not null
                         && a.GradingSession.CreatedDate < currentSessionCreated.Value))));
@@ -796,7 +796,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .ToList();
 
         int? baselineRound = null;
-        var isCurrentFinalized = currentAssignment.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED;
+        var isCurrentFinalized = currentAssignment.Status == AssignmentStatus.COMPLETED;
 
         if (isCurrentFinalized && officials.Count >= 2)
         {
@@ -865,7 +865,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         IReadOnlyList<SubmissionGradingHistory> allHistories,
         GradingCycleContext cycle)
     {
-        if (cycle.Assignment.Status is AssignmentStatus.GRADED or AssignmentStatus.COMPLETED)
+        if (cycle.Assignment.Status == AssignmentStatus.COMPLETED)
             return true;
 
         return allHistories.Any(h =>

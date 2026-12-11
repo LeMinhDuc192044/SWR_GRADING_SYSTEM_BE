@@ -575,7 +575,7 @@ public class ReportServiceTests
             StaffId = monitor.Id,
             GradingSessionId = gradingSession.GradingSessionId,
             SubmissionId = sub.SubmissionId,
-            Status = AssignmentStatus.GRADED,
+            Status = AssignmentStatus.COMPLETED,
             AssignedDate = DateTime.UtcNow,
             UpdatedDate = DateTime.UtcNow
         });

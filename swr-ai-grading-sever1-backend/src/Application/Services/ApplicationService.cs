@@ -275,10 +275,10 @@ public sealed class ApplicationService : IApplicationService
             application.StudentSubmission.Status = SubmissionStatus.ReGrade;
             application.StudentSubmission.UpdatedDate = application.UpdatedDay;
 
-            // The monitor's assignment was GRADED: reopen it so the submission can be re-graded and finalized again.
+            // The monitor's assignment was COMPLETED: reopen it so the submission can be re-graded and finalized again.
             var assignments = await _db.Assignments
                 .Where(a => a.SubmissionId == application.SubmissionId
-                            && (a.Status == AssignmentStatus.COMPLETED || a.Status == AssignmentStatus.GRADED))
+                            && a.Status == AssignmentStatus.COMPLETED)
                 .ToListAsync(ct);
             foreach (var assignment in assignments)
             {

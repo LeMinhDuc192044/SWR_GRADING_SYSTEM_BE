@@ -186,7 +186,7 @@ public class SubmissionGradingServiceTests
             GradingSessionId = session1.GradingSessionId,
             SubmissionId = submission.SubmissionId,
             StaffId = monitor1.Id,
-            Status = AssignmentStatus.GRADED,
+            Status = AssignmentStatus.COMPLETED,
             AssignedDate = DateTime.UtcNow.AddDays(-3),
             UpdatedDate = DateTime.UtcNow.AddDays(-2)
         };
@@ -352,7 +352,7 @@ public class SubmissionGradingServiceTests
         Assert.False(secondFinalizeAttempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", secondFinalizeAttempt.ErrorCode);
 
-        // Monitor 1 cũng vẫn bị khóa vì Assignment 1 đã GRADED
+        // Monitor 1 cũng vẫn bị khóa vì Assignment 1 đã COMPLETED
         var monitor1Attempt = await service.FinalizeAsync(subId, updatedDraft.Data.HistoryId, monitor1Id);
         Assert.False(monitor1Attempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", monitor1Attempt.ErrorCode);
@@ -463,7 +463,7 @@ public class SubmissionGradingServiceTests
         Assert.Equal(draft.Data.HistoryId, officials[0].HistoryId);
         Assert.Equal(ApplicationStatus.COMPLETED,
             (await db.Applications.AsNoTracking().SingleAsync(a => a.Id == appeal.Id)).Status);
-        Assert.Equal(AssignmentStatus.GRADED,
+        Assert.Equal(AssignmentStatus.COMPLETED,
             (await db.Assignments.AsNoTracking().SingleAsync(a => a.AssignmentId == assignment.AssignmentId)).Status);
     }
 
@@ -512,7 +512,7 @@ public class SubmissionGradingServiceTests
         var storedHistory = await db.SubmissionGradingHistories.AsNoTracking()
             .SingleAsync(h => h.HistoryId == round1OfficialHistoryId);
         Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, storedHistory.Status);
-        Assert.Equal(AssignmentStatus.GRADED,
+        Assert.Equal(AssignmentStatus.COMPLETED,
             (await db.Assignments.AsNoTracking().SingleAsync(a => a.SubmissionId == subId && a.StaffId == monitor1Id)).Status);
         Assert.Equal(SubmissionStatus.Final,
             (await db.StudentSubmissions.AsNoTracking().SingleAsync(s => s.SubmissionId == subId)).Status);
