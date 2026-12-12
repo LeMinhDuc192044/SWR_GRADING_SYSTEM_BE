@@ -164,23 +164,37 @@ public class GivenFileService : IGivenFileService
     // The package relationship must point at the main part and the content types must declare it as Word.
     private static bool DeclaresWordDocument(ZipArchive zip)
     {
-        var linked = Elements(zip, "_rels/.rels", "Relationship").Any(r =>
+        const string RelationshipsType = "application/vnd.openxmlformats-package.relationships+xml";
+        XNamespace relationships = "http://schemas.openxmlformats.org/package/2006/relationships";
+        XNamespace types = "http://schemas.openxmlformats.org/package/2006/content-types";
+
+        var linked = Elements(zip, "_rels/.rels", relationships + "Relationships").Any(r =>
+            r.Name == relationships + "Relationship" &&
             ((string?)r.Attribute("Type"))?.EndsWith("/officeDocument") == true &&
             ((string?)r.Attribute("Target"))?.TrimStart('/') == "word/document.xml");
+        if (!linked)
+            return false;
 
-        return linked && Elements(zip, "[Content_Types].xml", "Override").Any(o =>
-            (string?)o.Attribute("PartName") == "/word/document.xml" &&
-            ((string?)o.Attribute("ContentType"))?.EndsWith("wordprocessingml.document.main+xml") == true);
+        var declared = Elements(zip, "[Content_Types].xml", types + "Types");
+        bool Declares(string element, string key, string value, string contentType) => declared.Any(e =>
+            e.Name == types + element &&
+            (string?)e.Attribute(key) == value &&
+            ((string?)e.Attribute("ContentType"))?.EndsWith(contentType) == true);
+
+        return Declares("Override", "PartName", "/word/document.xml", "wordprocessingml.document.main+xml") &&
+               (Declares("Default", "Extension", "rels", RelationshipsType) ||
+                Declares("Override", "PartName", "/_rels/.rels", RelationshipsType));
     }
 
-    private static IEnumerable<XElement> Elements(ZipArchive zip, string path, string name)
+    private static List<XElement> Elements(ZipArchive zip, string path, XName root)
     {
         var entry = zip.GetEntry(path);
         if (entry is null)
             return [];
 
         using var reader = XmlReader.Create(entry.Open(), XmlSettings);
-        return XDocument.Load(reader).Root!.Elements().Where(e => e.Name.LocalName == name).ToList();
+        var document = XDocument.Load(reader).Root!;
+        return document.Name == root ? document.Elements().ToList() : [];
     }
 
     private static bool IsDocx(Stream content)
