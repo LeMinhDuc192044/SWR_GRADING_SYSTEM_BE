@@ -17,6 +17,7 @@ public class AppDbContext : DbContext, IApplicationDbContext
 
     public DbSet<PaperSet> PaperSets => Set<PaperSet>();
     public DbSet<Examination> Examinations => Set<Examination>();
+    public DbSet<GivenFile> GivenFiles => Set<GivenFile>();
     public DbSet<StudentSubmission> StudentSubmissions => Set<StudentSubmission>();
     public DbSet<StudentSubmission> Submissions => StudentSubmissions;
     public DbSet<StudentExaminationSession> StudentExaminationSessions => Set<StudentExaminationSession>();
@@ -177,6 +178,15 @@ public class AppDbContext : DbContext, IApplicationDbContext
                 .WithMany(x => x.StudentExaminationSessions)
                 .HasForeignKey(x => x.ExaminationSessionId);
         });
+
+        // At most one given file is current at a time.
+        builder.Entity<GivenFile>()
+            .HasIndex(file => file.IsCurrent)
+            .IsUnique()
+            .HasFilter("is_current");
+        builder.Entity<GivenFile>()
+            .HasIndex(file => file.Version)
+            .IsUnique();
 
         base.OnModelCreating(builder);
     }

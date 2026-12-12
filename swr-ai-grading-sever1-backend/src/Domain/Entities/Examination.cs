@@ -24,6 +24,7 @@ public class Examination
 
     [Required]
     [Column("start_date", TypeName = "date")]
+    [ConcurrencyCheck] // the given-file lock is decided from this date
     public DateOnly StartDate { get; set; }
 
 
@@ -41,6 +42,7 @@ public class Examination
 
     [Required]
     [Column("status")]
+    [ConcurrencyCheck] // a write based on a stale status must not undo a start or status sync
     public ExaminationStatus Status { get; set; }
 
     [Column("given_file_id")]

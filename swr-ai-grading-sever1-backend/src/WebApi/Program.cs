@@ -123,6 +123,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddScoped<ISemesterService, SemesterService>();
 builder.Services.AddScoped<ISemesterRepository, SemesterRepository>();
 builder.Services.AddScoped<IExaminationService, ExaminationService>();
+builder.Services.AddScoped<IGivenFileService, GivenFileService>();
 builder.Services.AddScoped<IExaminationSessionService, ExaminationSessionService>();
 builder.Services.AddScoped<IStatusSyncService, StatusSyncService>();
 builder.Services.AddScoped<IGradingSessionService, GradingSessionService>();

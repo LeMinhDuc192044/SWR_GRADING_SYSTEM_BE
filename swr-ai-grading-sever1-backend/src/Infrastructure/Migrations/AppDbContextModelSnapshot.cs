@@ -271,10 +271,12 @@ namespace Infrastructure.Migrations
                         .HasColumnName("semester_id");
 
                     b.Property<DateOnly>("StartDate")
+                        .IsConcurrencyToken()
                         .HasColumnType("date")
                         .HasColumnName("start_date");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
@@ -462,7 +464,14 @@ namespace Infrastructure.Migrations
 
                     b.HasKey("GivenFileId");
 
+                    b.HasIndex("IsCurrent")
+                        .IsUnique()
+                        .HasFilter("is_current");
+
                     b.HasIndex("UploadedById");
+
+                    b.HasIndex("Version")
+                        .IsUnique();
 
                     b.ToTable("given_file");
                 });

@@ -10,6 +10,7 @@ public interface IApplicationDbContext
     DbSet<Staff> Staff { get; }
     DbSet<PaperSet> PaperSets { get; }
     DbSet<Examination> Examinations { get; }
+    DbSet<GivenFile> GivenFiles { get; }
     DbSet<StudentSubmission> StudentSubmissions { get; }
     DbSet<StudentSubmission> Submissions { get; }
     DbSet<StudentExaminationSession> StudentExaminationSessions { get; }

@@ -1,8 +1,10 @@
 using Application.Common;
 using Application.DTOs.Examinations;
+using Application.DTOs.GivenFiles;
 using Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Common;
 
 namespace WebApi.Controllers;
 
@@ -77,6 +79,14 @@ public class ExaminationsController : ControllerBase
             return NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode));
         return BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
     }
+
+    [HttpPut("{id:guid}/given-file")]
+    [Authorize(Roles = "Admin,Manager")]
+    public async Task<IActionResult> SetGivenFile(
+        Guid id,
+        [FromBody] SetExaminationGivenFileRequest request,
+        CancellationToken ct)
+        => (await _service.SetGivenFileAsync(id, request.GivenFileId, ct)).ToActionResult(this);
 
     [HttpDelete("{id:guid}")]
     [Authorize(Roles = "Admin,Examiner")]
