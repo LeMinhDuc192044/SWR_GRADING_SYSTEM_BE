@@ -122,7 +122,10 @@ public class ExaminationService : IExaminationService
             CreatedDay = now,
             UpdatedDay = now,
             Status = request.Status,
-            SemesterId = request.SemesterId
+            SemesterId = request.SemesterId,
+            GivenFileId = await _db.GivenFiles.Where(f => f.IsCurrent)
+                .Select(f => (Guid?)f.GivenFileId)
+                .FirstOrDefaultAsync(ct)
         };
 
         foreach (var material in materials)
@@ -255,6 +258,26 @@ public class ExaminationService : IExaminationService
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
 
+    public async Task<Result<ExaminationDTO>> SetGivenFileAsync(Guid id, Guid givenFileId, CancellationToken ct = default)
+    {
+        var examination = await _repository.GetByIdAsync(id, ct);
+        if (examination is null)
+            return Result<ExaminationDTO>.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
+
+        // Once the examination has started, the template students received is a record.
+        if (examination.Status != ExaminationStatus.Draft)
+            return Result<ExaminationDTO>.Failure("The given file can only be changed while the examination is Draft.", "EXAMINATION_NOT_DRAFT");
+
+        if (!await _db.GivenFiles.AnyAsync(f => f.GivenFileId == givenFileId, ct))
+            return Result<ExaminationDTO>.Failure("Given file not found.", "GIVEN_FILE_NOT_FOUND");
+
+        examination.GivenFileId = givenFileId;
+        examination.UpdatedDay = VietnamTime.Now;
+        _repository.Update(examination);
+        await _unitOfWork.SaveChangesAsync(ct);
+        return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
+    }
+
     public async Task<Result> DeleteAsync(Guid id, CancellationToken ct = default)
     {
         var examination = await _repository.GetByIdAsync(id, ct);
@@ -302,8 +325,15 @@ public class ExaminationService : IExaminationService
     {
         var materials = await _paperSetRepository.FindAsync(m => m.ExaminationId == examination.ExaminationId && !m.IsDeleted);
         var paperSetIds = materials.Select(material => material.PaperSetId).ToList();
+        var givenFile = examination.GivenFileId is null
+            ? null
+            : await _db.GivenFiles.AsNoTracking()
+                .FirstOrDefaultAsync(f => f.GivenFileId == examination.GivenFileId);
         return new ExaminationDTO
         {
+            GivenFileId = examination.GivenFileId,
+            GivenFileName = givenFile?.DisplayName,
+            GivenFileVersion = givenFile?.Version,
             ExaminationId = examination.ExaminationId,
             Name = examination.Name,
             ExaminationType = examination.ExaminationType,
