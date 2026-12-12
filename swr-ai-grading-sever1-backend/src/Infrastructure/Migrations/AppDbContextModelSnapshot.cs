@@ -271,6 +271,7 @@ namespace Infrastructure.Migrations
                         .HasColumnName("semester_id");
 
                     b.Property<DateOnly>("StartDate")
+                        .IsConcurrencyToken()
                         .HasColumnType("date")
                         .HasColumnName("start_date");
 

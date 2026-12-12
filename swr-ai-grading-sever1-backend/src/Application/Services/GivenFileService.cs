@@ -77,8 +77,10 @@ public class GivenFileService : IGivenFileService
         };
         givenFile.StoragePath = $"given-files/{givenFile.GivenFileId:N}.docx";
 
-        if (await IsSameAsCurrentAsync(content.ToArray(), ct))
-            return Result<GivenFileDTO>.Failure("File này giống hệt bản hiện hành nên không tạo phiên bản mới.", "GIVEN_FILE_ALREADY_CURRENT");
+        var bytes = content.ToArray();
+        var comparedWith = await CurrentIdAsync(ct);
+        if (await IsSameAsCurrentAsync(bytes, ct))
+            return AlreadyCurrent();
 
         content.Position = 0;
         try
@@ -98,6 +100,14 @@ public class GivenFileService : IGivenFileService
             try
             {
                 givenFile.Version = (await _db.GivenFiles.MaxAsync(f => (int?)f.Version, ct) ?? 0) + 1;
+
+                // Checked after the version is read: a version committed later collides and comes back here.
+                if (await CurrentIdAsync(ct) != comparedWith && await IsSameAsCurrentAsync(bytes, ct))
+                {
+                    try { await _storage.DeleteAsync(givenFile.StoragePath, CancellationToken.None); } catch { }
+                    return AlreadyCurrent();
+                }
+
                 await ReplaceCurrentAsync(() => _db.GivenFiles.Add(givenFile), ct, () => committing = true);
                 break;
             }
@@ -172,6 +182,12 @@ public class GivenFileService : IGivenFileService
             return Result<StoredFileDownload>.Failure("Không tải được file từ kho lưu trữ.", "GIVEN_FILE_STORAGE_ERROR");
         }
     }
+
+    private static Result<GivenFileDTO> AlreadyCurrent() => Result<GivenFileDTO>.Failure(
+        "File này giống hệt bản hiện hành nên không tạo phiên bản mới.", "GIVEN_FILE_ALREADY_CURRENT");
+
+    private Task<Guid?> CurrentIdAsync(CancellationToken ct) =>
+        _db.GivenFiles.Where(f => f.IsCurrent).Select(f => (Guid?)f.GivenFileId).FirstOrDefaultAsync(ct);
 
     // A second upload of the very same bytes would only add an identical version.
     private async Task<bool> IsSameAsCurrentAsync(byte[] bytes, CancellationToken ct)

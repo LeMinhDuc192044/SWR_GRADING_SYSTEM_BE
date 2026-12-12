@@ -221,7 +221,7 @@ public class ExaminationService : IExaminationService
         }
         examination.SemesterId = semesterId;
 
-        _repository.Update(examination);
+        // No Update(): the entity is tracked, and rewriting every column would undo a given file set meanwhile.
         await _unitOfWork.SaveChangesAsync(ct);
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
@@ -253,7 +253,6 @@ public class ExaminationService : IExaminationService
         }
 
         examination.UpdatedDay = VietnamTime.Now;
-        _repository.Update(examination);
         await _unitOfWork.SaveChangesAsync(ct);
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }

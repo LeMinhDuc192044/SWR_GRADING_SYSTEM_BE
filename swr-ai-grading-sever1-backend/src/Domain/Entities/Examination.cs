@@ -24,6 +24,7 @@ public class Examination
 
     [Required]
     [Column("start_date", TypeName = "date")]
+    [ConcurrencyCheck] // the given-file lock is decided from this date
     public DateOnly StartDate { get; set; }
 
 

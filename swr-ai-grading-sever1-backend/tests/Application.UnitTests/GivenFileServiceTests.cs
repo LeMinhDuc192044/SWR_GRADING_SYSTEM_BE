@@ -184,7 +184,6 @@ public class GivenFileServiceTests
 
         var examinations = new Mock<IExaminationRepository>();
         examinations.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync(examination);
-        examinations.Setup(r => r.Update(It.IsAny<Examination>())).Callback<Examination>(e => db.Examinations.Update(e));
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Returns<CancellationToken>(ct => db.SaveChangesAsync(ct));
@@ -216,6 +215,82 @@ public class GivenFileServiceTests
 
         Assert.Equal("GIVEN_FILE_ALREADY_CURRENT", again.ErrorCode);
         Assert.Single(stored);
+    }
+
+    [Fact]
+    public async Task Upload_RejectsAFileThatBecameCurrentWhileItWasBeingStored()
+    {
+        var name = Guid.NewGuid().ToString();
+        var (db, manager) = await SeededContext(name);
+        var file = Docx("a.docx");
+        var bytes = new MemoryStream();
+        await file.CopyToAsync(bytes);
+        var storage = new Mock<ISupabaseStorage>();
+        storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                using var other = TestDbContextFactory.Create(name);
+                other.GivenFiles.Add(new GivenFile { DisplayName = "b", Version = 1, StoragePath = "other", IsCurrent = true, UploadedById = manager });
+                await other.SaveChangesAsync();
+            });
+        storage.Setup(s => s.DownloadAsync("other", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new StoredFileDownload { Content = new MemoryStream(bytes.ToArray()), FileName = "b", ContentType = "x" });
+        var service = new GivenFileService(db, storage.Object);
+
+        var result = await service.UploadAsync(file, null, manager);
+
+        Assert.Equal("GIVEN_FILE_ALREADY_CURRENT", result.ErrorCode);
+        Assert.Single(await service.GetAllAsync());
+        storage.Verify(s => s.DeleteAsync(It.Is<string>(p => p != "other"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)] // another request assigns a given file
+    [InlineData(true)]  // another request moves the exam day to today
+    public async Task ExaminationWriters_DoNotUndoAConcurrentChange(bool dateMoved)
+    {
+        var name = Guid.NewGuid().ToString();
+        using var db = TestDbContextFactory.Create(name);
+        var file = new GivenFile { DisplayName = "v1", Version = 1, StoragePath = "a", IsCurrent = true };
+        var examination = new Examination { Name = "PE", StartDate = VietnamTime.Today.AddDays(30) };
+        db.GivenFiles.Add(file);
+        db.Examinations.Add(examination);
+        await db.SaveChangesAsync();
+
+        using (var other = TestDbContextFactory.Create(name))
+        {
+            var theirs = (await other.Examinations.FindAsync(examination.ExaminationId))!;
+            if (dateMoved) theirs.StartDate = VietnamTime.Today;
+            else theirs.GivenFileId = file.GivenFileId;
+            await other.SaveChangesAsync();
+        }
+
+        var examinations = new Mock<IExaminationRepository>();
+        examinations.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync(examination);
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns<CancellationToken>(ct => db.SaveChangesAsync(ct));
+        var paperSets = new Mock<IPaperSetRepository>();
+        paperSets.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<PaperSet, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        paperSets.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PaperSet { Status = PaperSetStatus.Ready });
+        var service = new ExaminationService(examinations.Object, Mock.Of<ISemesterRepository>(), paperSets.Object, unitOfWork.Object, db);
+
+        if (dateMoved)
+        {
+            var result = await service.SetGivenFileAsync(examination.ExaminationId, file.GivenFileId);
+            Assert.Equal("EXAMINATION_CONFLICT", result.ErrorCode);
+        }
+        else
+        {
+            examinations.Verify(r => r.Update(It.IsAny<Examination>()), Times.Never);
+            var result = await service.AddPaperSetsAsync(examination.ExaminationId,
+                new AddPaperSetsToExaminationRequest { PaperSetIds = [Guid.NewGuid()] });
+            examinations.Verify(r => r.Update(It.IsAny<Examination>()), Times.Never);
+            using var check = TestDbContextFactory.Create(name);
+            Assert.Equal(file.GivenFileId, (await check.Examinations.FindAsync(examination.ExaminationId))!.GivenFileId);
+        }
     }
 
     private static async Task<(TestDbContext Db, Guid ManagerId)> SeededContext(string name, params IInterceptor[] interceptors)
