@@ -8,6 +8,7 @@ using Domain.Entities;
 using Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Moq;
 
 namespace Application.UnitTests;
@@ -103,28 +104,50 @@ public class GivenFileServiceTests
         Assert.Equal("INVALID_FILE_TYPE", result.ErrorCode);
     }
 
-    [Theory]
-    [InlineData(false)] // a concurrent upload took the version: retried
-    [InlineData(true)]  // committed but the acknowledgement was lost
-    public async Task Upload_KeepsTheStoredObject_WhenTheSaveReportsAFailure(bool afterCommit)
+    [Fact]
+    public async Task Upload_RetriesAndKeepsTheObject_WhenTheSaveCollides()
     {
-        var interceptor = new FailOnce(afterCommit);
-        var options = new DbContextOptionsBuilder<TestDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .AddInterceptors(interceptor)
-            .Options;
-        using var db = new TestDbContext(options);
-        var manager = new Staff { Id = Guid.NewGuid(), FullName = "Manager", StaffCode = "M1", Email = "m@test.local" };
-        db.Staff.Add(manager);
-        await db.SaveChangesAsync();
+        var interceptor = new FailOnce();
+        var (db, manager) = await SeededContext(Guid.NewGuid().ToString(), interceptor);
         var storage = new Mock<ISupabaseStorage>();
         var service = new GivenFileService(db, storage.Object);
 
-        var result = await service.UploadAsync(Docx("a.docx"), null, manager.Id);
+        var result = await service.UploadAsync(Docx("a.docx"), null, manager);
 
         Assert.True(result.IsSuccess, result.Error);
         Assert.True(interceptor.Failed);
         Assert.Single(await service.GetAllAsync());
+        storage.Verify(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true)]  // committed, only the acknowledgement was lost
+    [InlineData(false)] // outcome unknown: the row is not visible yet
+    public async Task Upload_KeepsTheStoredObject_WhenTheCommitFails(bool rowVisible)
+    {
+        var name = Guid.NewGuid().ToString();
+        var (db, manager) = await SeededContext(name);
+        var transaction = new Mock<IDbContextTransaction>();
+        transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            if (!rowVisible)
+            {
+                using var other = TestDbContextFactory.Create(name);
+                other.GivenFiles.RemoveRange(other.GivenFiles);
+                await other.SaveChangesAsync();
+            }
+            throw new IOException("connection lost");
+        });
+        db.Transaction = transaction.Object;
+        var storage = new Mock<ISupabaseStorage>();
+        var service = new GivenFileService(db, storage.Object);
+
+        var upload = () => service.UploadAsync(Docx("a.docx"), null, manager);
+
+        if (rowVisible)
+            Assert.True((await upload()).IsSuccess);
+        else
+            await Assert.ThrowsAsync<IOException>(upload);
         storage.Verify(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -158,49 +181,66 @@ public class GivenFileServiceTests
         Assert.Equal("EXAMINATION_CONFLICT", result.ErrorCode);
     }
 
-    private sealed class FailOnce(bool afterCommit) : SaveChangesInterceptor
+    private static async Task<(TestDbContext Db, Guid ManagerId)> SeededContext(string name, params IInterceptor[] interceptors)
+    {
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseInMemoryDatabase(name)
+            .AddInterceptors(interceptors)
+            .Options;
+        var db = new TestDbContext(options);
+        var manager = new Staff { Id = Guid.NewGuid(), FullName = "Manager", StaffCode = "M1", Email = "m@test.local" };
+        db.Staff.Add(manager);
+        await db.SaveChangesAsync();
+        return (db, manager.Id);
+    }
+
+    private sealed class FailOnce : SaveChangesInterceptor
     {
         public bool Failed { get; private set; }
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (!afterCommit && !Failed && AddsGivenFile(eventData.Context!))
+            if (!Failed && eventData.Context!.ChangeTracker.Entries<GivenFile>().Any(e => e.State == EntityState.Added))
             {
                 Failed = true;
                 throw new DbUpdateException("version taken");
             }
             return new(result);
         }
+    }
 
-        private bool _added;
+    private static void Write(ZipArchive zip, string path, string content)
+    {
+        using var writer = new StreamWriter(zip.CreateEntry(path).Open());
+        writer.Write(content);
+    }
 
-        public override ValueTask<int> SavedChangesAsync(
-            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
-        {
-            var isUploadSave = eventData.Context!.ChangeTracker.Entries<GivenFile>().Any();
-            if (afterCommit && !Failed && isUploadSave && !_added)
-            {
-                Failed = _added = true;
-                throw new IOException("acknowledgement lost");
-            }
-            return new(result);
-        }
+    [Fact]
+    public async Task Upload_RejectsAPackageWithoutItsRelationships()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var service = new GivenFileService(db, new Mock<ISupabaseStorage>(MockBehavior.Strict).Object);
 
-        private static bool AddsGivenFile(DbContext context) =>
-            context.ChangeTracker.Entries<GivenFile>().Any(e => e.State == EntityState.Added);
+        var result = await service.UploadAsync(Docx("a.docx", withRelationships: false), null, Guid.NewGuid());
+
+        Assert.Equal("INVALID_FILE_TYPE", result.ErrorCode);
     }
 
     private static FakeFile Docx(
         string name,
-        string documentXml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>")
+        string documentXml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>",
+        bool withRelationships = true)
     {
         var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
-            zip.CreateEntry("[Content_Types].xml");
-            using var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open());
-            writer.Write(documentXml);
+            Write(zip, "[Content_Types].xml",
+                "<Types><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");
+            if (withRelationships)
+                Write(zip, "_rels/.rels",
+                    "<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
+            Write(zip, "word/document.xml", documentXml);
         }
         return new FakeFile(name, stream.ToArray());
     }

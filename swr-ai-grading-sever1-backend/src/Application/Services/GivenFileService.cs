@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Xml;
+using System.Xml.Linq;
 using Application.Common;
 using Application.Common.Interfaces;
 using Application.DTOs.GivenFiles;
@@ -78,20 +79,25 @@ public class GivenFileService : IGivenFileService
         // The unique indexes reject a version or current flag taken by a concurrent upload; take the next one.
         for (var attempt = 1; ; attempt++)
         {
+            var committing = false;
             try
             {
                 givenFile.Version = (await _db.GivenFiles.MaxAsync(f => (int?)f.Version, ct) ?? 0) + 1;
-                await ReplaceCurrentAsync(() => _db.GivenFiles.Add(givenFile), ct);
+                await ReplaceCurrentAsync(() => _db.GivenFiles.Add(givenFile), ct, () => committing = true);
                 break;
             }
             catch (Exception exception)
             {
-                // A lost commit acknowledgement also lands here. Delete the object only once the row is
-                // known to be absent; if this check itself fails, the object is kept.
-                if (await _db.GivenFiles.AsNoTracking()
-                        .AnyAsync(f => f.GivenFileId == givenFile.GivenFileId, CancellationToken.None))
-                    break;
+                if (committing)
+                {
+                    if (await _db.GivenFiles.AsNoTracking()
+                            .AnyAsync(f => f.GivenFileId == givenFile.GivenFileId, CancellationToken.None))
+                        break;
+                    // The commit may still become visible, so an absent row proves nothing: keep the object.
+                    throw;
+                }
 
+                // Failed before the commit, so the transaction is rolled back.
                 if (exception is DbUpdateException && attempt < MaxUploadAttempts)
                 {
                     // Forget the rolled back state so the next attempt reads the database again.
@@ -137,7 +143,7 @@ public class GivenFileService : IGivenFileService
 
     // Two saves in one transaction: the old current row must be cleared before the new one
     // is written, or the unique index on is_current rejects it.
-    private async Task ReplaceCurrentAsync(Action makeCurrent, CancellationToken ct)
+    private async Task ReplaceCurrentAsync(Action makeCurrent, CancellationToken ct, Action? committing = null)
     {
         await using var transaction = await _db.BeginTransactionAsync(ct);
         foreach (var current in await _db.GivenFiles.Where(f => f.IsCurrent).ToListAsync(ct))
@@ -147,7 +153,34 @@ public class GivenFileService : IGivenFileService
         makeCurrent();
         await _db.SaveChangesAsync(ct);
         if (transaction is not null)
+        {
+            committing?.Invoke();
             await transaction.CommitAsync(ct);
+        }
+    }
+
+    private static readonly XmlReaderSettings XmlSettings = new() { MaxCharactersInDocument = 50_000_000 };
+
+    // The package relationship must point at the main part and the content types must declare it as Word.
+    private static bool DeclaresWordDocument(ZipArchive zip)
+    {
+        var linked = Elements(zip, "_rels/.rels", "Relationship").Any(r =>
+            ((string?)r.Attribute("Type"))?.EndsWith("/officeDocument") == true &&
+            ((string?)r.Attribute("Target"))?.TrimStart('/') == "word/document.xml");
+
+        return linked && Elements(zip, "[Content_Types].xml", "Override").Any(o =>
+            (string?)o.Attribute("PartName") == "/word/document.xml" &&
+            ((string?)o.Attribute("ContentType"))?.EndsWith("wordprocessingml.document.main+xml") == true);
+    }
+
+    private static IEnumerable<XElement> Elements(ZipArchive zip, string path, string name)
+    {
+        var entry = zip.GetEntry(path);
+        if (entry is null)
+            return [];
+
+        using var reader = XmlReader.Create(entry.Open(), XmlSettings);
+        return XDocument.Load(reader).Root!.Elements().Where(e => e.Name.LocalName == name).ToList();
     }
 
     private static bool IsDocx(Stream content)
@@ -157,11 +190,11 @@ public class GivenFileService : IGivenFileService
         {
             using var zip = new ZipArchive(content, ZipArchiveMode.Read, leaveOpen: true);
             var document = zip.GetEntry("word/document.xml");
-            if (document is null || zip.GetEntry("[Content_Types].xml") is null)
+            if (document is null || !DeclaresWordDocument(zip))
                 return false;
 
             // Streamed and capped so a small archive cannot expand without limit; DTDs stay prohibited.
-            using var reader = XmlReader.Create(document.Open(), new XmlReaderSettings { MaxCharactersInDocument = 50_000_000 });
+            using var reader = XmlReader.Create(document.Open(), XmlSettings);
             reader.MoveToContent();
             var isWordDocument = reader.LocalName == "document" && reader.NamespaceURI.Contains("wordprocessingml");
             while (reader.Read()) { }
