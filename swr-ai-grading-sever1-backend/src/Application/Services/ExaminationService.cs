@@ -262,14 +262,15 @@ public class ExaminationService : IExaminationService
     {
         var examination = await _repository.GetByIdAsync(id, ct);
         if (examination is null)
-            return Result<ExaminationDTO>.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
+            return Result<ExaminationDTO>.Failure("Không tìm thấy kỳ thi.", "EXAMINATION_NOT_FOUND");
 
-        // Once the examination has started, the template students received is a record.
-        if (examination.Status != ExaminationStatus.Draft)
-            return Result<ExaminationDTO>.Failure("The given file can only be changed while the examination is Draft.", "EXAMINATION_NOT_DRAFT");
+        // From the first exam day on, the template students receive is fixed.
+        if (examination.Status != ExaminationStatus.Draft ||
+            VietnamTime.Today >= await GivenFileLocksOnAsync(examination, ct))
+            return Result<ExaminationDTO>.Failure("Kỳ thi đã tới ngày thi hoặc đã kết thúc nên không đổi được given file.", "GIVEN_FILE_LOCKED");
 
         if (!await _db.GivenFiles.AnyAsync(f => f.GivenFileId == givenFileId, ct))
-            return Result<ExaminationDTO>.Failure("Given file not found.", "GIVEN_FILE_NOT_FOUND");
+            return Result<ExaminationDTO>.Failure("Không tìm thấy given file.", "GIVEN_FILE_NOT_FOUND");
 
         examination.GivenFileId = givenFileId;
         examination.UpdatedDay = VietnamTime.Now;
@@ -281,7 +282,7 @@ public class ExaminationService : IExaminationService
         catch (DbUpdateConcurrencyException)
         {
             return Result<ExaminationDTO>.Failure(
-                "The examination changed while saving. Reload and try again.", "EXAMINATION_CONFLICT");
+                "Kỳ thi vừa được thay đổi, hãy tải lại trang và thử lại.", "EXAMINATION_CONFLICT");
         }
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
@@ -329,6 +330,15 @@ public class ExaminationService : IExaminationService
         return null;
     }
 
+    // The first day anyone sits the examination: its start date, or an earlier session.
+    private async Task<DateOnly> GivenFileLocksOnAsync(Examination examination, CancellationToken ct = default)
+    {
+        var firstSession = await _db.ExaminationSessions.AsNoTracking()
+            .Where(s => s.ExaminationId == examination.ExaminationId && s.Status != ExaminationSessionStatus.CANCELLED)
+            .MinAsync(s => (DateOnly?)s.StartDate, ct);
+        return firstSession < examination.StartDate ? firstSession.Value : examination.StartDate;
+    }
+
     private async Task<ExaminationDTO> ToDtoAsync(Examination examination)
     {
         var materials = await _paperSetRepository.FindAsync(m => m.ExaminationId == examination.ExaminationId && !m.IsDeleted);
@@ -342,6 +352,7 @@ public class ExaminationService : IExaminationService
             GivenFileId = examination.GivenFileId,
             GivenFileName = givenFile?.DisplayName,
             GivenFileVersion = givenFile?.Version,
+            GivenFileLocksOn = await GivenFileLocksOnAsync(examination),
             ExaminationId = examination.ExaminationId,
             Name = examination.Name,
             ExaminationType = examination.ExaminationType,

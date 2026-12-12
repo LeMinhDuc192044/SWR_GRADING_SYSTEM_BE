@@ -7,6 +7,7 @@ using Application.DTOs.GivenFiles;
 using Application.Interfaces;
 using Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Application.Services;
 
@@ -23,10 +24,13 @@ public class GivenFileService : IGivenFileService
     private readonly IApplicationDbContext _db;
     private readonly ISupabaseStorage _storage;
 
-    public GivenFileService(IApplicationDbContext db, ISupabaseStorage storage)
+    private readonly ILogger<GivenFileService>? _logger;
+
+    public GivenFileService(IApplicationDbContext db, ISupabaseStorage storage, ILogger<GivenFileService>? logger = null)
     {
         _db = db;
         _storage = storage;
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<GivenFileDTO>> GetAllAsync(CancellationToken ct = default) =>
@@ -47,22 +51,22 @@ public class GivenFileService : IGivenFileService
     public async Task<Result<GivenFileDTO>> UploadAsync(IDocumentFile file, string? displayName, Guid userId, CancellationToken ct = default)
     {
         if (file.Length <= 0 || file.Length > MaxFileSize)
-            return Result<GivenFileDTO>.Failure("The file must not be empty or larger than 10 MB.", "INVALID_FILE");
+            return Result<GivenFileDTO>.Failure("File đang trống hoặc lớn hơn 10 MB.", "INVALID_FILE");
 
         var name = string.IsNullOrWhiteSpace(displayName)
             ? Path.GetFileNameWithoutExtension(file.FileName)
             : displayName.Trim();
         if (name.Length is 0 or > 255)
-            return Result<GivenFileDTO>.Failure("Display name must be 1 to 255 characters.", "INVALID_FILE");
+            return Result<GivenFileDTO>.Failure("Tên hiển thị phải từ 1 đến 255 ký tự.", "INVALID_FILE");
 
         using var content = new MemoryStream();
         await file.CopyToAsync(content, ct);
         if (!Path.GetExtension(file.FileName).Equals(".docx", StringComparison.OrdinalIgnoreCase) || !IsDocx(content))
-            return Result<GivenFileDTO>.Failure("Only a valid .docx file is accepted.", "INVALID_FILE_TYPE");
+            return Result<GivenFileDTO>.Failure("Chỉ nhận file Word .docx hợp lệ.", "INVALID_FILE_TYPE");
 
         var uploader = await _db.Staff.FirstOrDefaultAsync(s => s.Id == userId, ct);
         if (uploader is null)
-            return Result<GivenFileDTO>.Failure("Uploader not found.", "STAFF_NOT_FOUND");
+            return Result<GivenFileDTO>.Failure("Không tìm thấy tài khoản người đăng.", "STAFF_NOT_FOUND");
 
         var givenFile = new GivenFile
         {
@@ -73,8 +77,19 @@ public class GivenFileService : IGivenFileService
         };
         givenFile.StoragePath = $"given-files/{givenFile.GivenFileId:N}.docx";
 
+        if (await IsSameAsCurrentAsync(content.ToArray(), ct))
+            return Result<GivenFileDTO>.Failure("File này giống hệt bản hiện hành nên không tạo phiên bản mới.", "GIVEN_FILE_ALREADY_CURRENT");
+
         content.Position = 0;
-        await _storage.UploadAsync(givenFile.StoragePath, content, DocxContentType, ct);
+        try
+        {
+            await _storage.UploadAsync(givenFile.StoragePath, content, DocxContentType, ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger?.LogError(exception, "Could not store {Path}", givenFile.StoragePath);
+            return Result<GivenFileDTO>.Failure("Không lưu được file vào kho lưu trữ, hãy thử lại sau.", "GIVEN_FILE_STORAGE_ERROR");
+        }
 
         // The unique indexes reject a version or current flag taken by a concurrent upload; take the next one.
         for (var attempt = 1; ; attempt++)
@@ -108,7 +123,7 @@ public class GivenFileService : IGivenFileService
 
                 try { await _storage.DeleteAsync(givenFile.StoragePath, CancellationToken.None); } catch { }
                 if (exception is DbUpdateException)
-                    return Result<GivenFileDTO>.Failure("Another upload is in progress. Try again.", "GIVEN_FILE_CONFLICT");
+                    return Result<GivenFileDTO>.Failure("Đang có người khác tải lên, hãy thử lại.", "GIVEN_FILE_CONFLICT");
                 throw;
             }
         }
@@ -121,10 +136,19 @@ public class GivenFileService : IGivenFileService
         var givenFile = await _db.GivenFiles.Include(f => f.UploadedBy)
             .FirstOrDefaultAsync(f => f.GivenFileId == id, ct);
         if (givenFile is null)
-            return Result<GivenFileDTO>.Failure("Given file not found.", "GIVEN_FILE_NOT_FOUND");
+            return Result<GivenFileDTO>.Failure("Không tìm thấy given file.", "GIVEN_FILE_NOT_FOUND");
 
         if (!givenFile.IsCurrent)
-            await ReplaceCurrentAsync(() => givenFile.IsCurrent = true, ct);
+        {
+            try
+            {
+                await ReplaceCurrentAsync(() => givenFile.IsCurrent = true, ct);
+            }
+            catch (DbUpdateException)
+            {
+                return Result<GivenFileDTO>.Failure("Người khác vừa đổi bản hiện hành, hãy tải lại trang.", "GIVEN_FILE_CONFLICT");
+            }
+        }
 
         return Result<GivenFileDTO>.Success(ToDto(givenFile, givenFile.UploadedBy.FullName));
     }
@@ -133,12 +157,43 @@ public class GivenFileService : IGivenFileService
     {
         var givenFile = await _db.GivenFiles.AsNoTracking().FirstOrDefaultAsync(f => f.GivenFileId == id, ct);
         if (givenFile is null)
-            return Result<StoredFileDownload>.Failure("Given file not found.", "GIVEN_FILE_NOT_FOUND");
+            return Result<StoredFileDownload>.Failure("Không tìm thấy given file.", "GIVEN_FILE_NOT_FOUND");
 
         var fileName = givenFile.DisplayName.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)
             ? givenFile.DisplayName
             : givenFile.DisplayName + ".docx";
-        return Result<StoredFileDownload>.Success(await _storage.DownloadAsync(givenFile.StoragePath, fileName, ct));
+        try
+        {
+            return Result<StoredFileDownload>.Success(await _storage.DownloadAsync(givenFile.StoragePath, fileName, ct));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger?.LogError(exception, "Could not read {Path}", givenFile.StoragePath);
+            return Result<StoredFileDownload>.Failure("Không tải được file từ kho lưu trữ.", "GIVEN_FILE_STORAGE_ERROR");
+        }
+    }
+
+    // A second upload of the very same bytes would only add an identical version.
+    private async Task<bool> IsSameAsCurrentAsync(byte[] bytes, CancellationToken ct)
+    {
+        var current = await _db.GivenFiles.AsNoTracking().FirstOrDefaultAsync(f => f.IsCurrent, ct);
+        if (current is null)
+            return false;
+
+        try
+        {
+            var stored = await _storage.DownloadAsync(current.StoragePath, current.DisplayName, ct);
+            await using var source = stored.Content;
+            using var copy = new MemoryStream();
+            await source.CopyToAsync(copy, ct);
+            return copy.ToArray().AsSpan().SequenceEqual(bytes);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // An unreadable old file must not block uploading a replacement.
+            _logger?.LogWarning(exception, "Could not compare with {Path}", current.StoragePath);
+            return false;
+        }
     }
 
     // Two saves in one transaction: the old current row must be cleared before the new one

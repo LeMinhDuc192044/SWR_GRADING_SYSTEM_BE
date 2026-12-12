@@ -21,6 +21,8 @@ public class ExaminationDTO
     public Guid? GivenFileId { get; set; }
     public string? GivenFileName { get; set; }
     public int? GivenFileVersion { get; set; }
+    /// <summary>The given file cannot be changed from this date (Vietnam time).</summary>
+    public DateOnly GivenFileLocksOn { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ExaminationPaperSetDTO>? PaperSets { get; set; }

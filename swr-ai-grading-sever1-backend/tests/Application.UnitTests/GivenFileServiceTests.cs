@@ -1,3 +1,4 @@
+using Application.Common;
 using System.IO.Compression;
 using Application.Common.Interfaces;
 using Application.DTOs.Examinations;
@@ -76,7 +77,7 @@ public class GivenFileServiceTests
         {
             Name = "PE",
             ExaminationType = ExaminationType.PE,
-            StartDate = new DateOnly(2026, 12, 20),
+            StartDate = VietnamTime.Today.AddDays(30),
             SemesterId = semester.SemesterId
         });
         Assert.Equal(current.GivenFileId, created.Data!.GivenFileId);
@@ -85,9 +86,22 @@ public class GivenFileServiceTests
         var changed = await service.SetGivenFileAsync(saved!.ExaminationId, oldFile.GivenFileId);
         Assert.Equal(oldFile.GivenFileId, changed.Data!.GivenFileId);
 
-        saved.Status = ExaminationStatus.Ongoing;
-        var tooLate = await service.SetGivenFileAsync(saved.ExaminationId, current.GivenFileId);
-        Assert.Equal("EXAMINATION_NOT_DRAFT", tooLate.ErrorCode);
+        // A session held today locks the file even though the examination is still Draft and starts later.
+        var session = new ExaminationSession
+        {
+            ExaminationId = saved.ExaminationId,
+            ExaminationCode = "S1",
+            StartDate = VietnamTime.Today,
+            Status = ExaminationSessionStatus.CANCELLED
+        };
+        db.ExaminationSessions.Add(session);
+        await db.SaveChangesAsync();
+        Assert.True((await service.SetGivenFileAsync(saved.ExaminationId, current.GivenFileId)).IsSuccess);
+
+        session.Status = default;
+        await db.SaveChangesAsync();
+        var tooLate = await service.SetGivenFileAsync(saved.ExaminationId, oldFile.GivenFileId);
+        Assert.Equal("GIVEN_FILE_LOCKED", tooLate.ErrorCode);
     }
 
     [Theory]
@@ -157,7 +171,7 @@ public class GivenFileServiceTests
         var name = Guid.NewGuid().ToString();
         using var db = TestDbContextFactory.Create(name);
         var file = new GivenFile { DisplayName = "v1", Version = 1, StoragePath = "a", IsCurrent = true };
-        var examination = new Examination { Name = "PE", Status = ExaminationStatus.Draft };
+        var examination = new Examination { Name = "PE", Status = ExaminationStatus.Draft, StartDate = VietnamTime.Today.AddDays(30) };
         db.GivenFiles.Add(file);
         db.Examinations.Add(examination);
         await db.SaveChangesAsync();
@@ -179,6 +193,29 @@ public class GivenFileServiceTests
         var result = await service.SetGivenFileAsync(examination.ExaminationId, file.GivenFileId);
 
         Assert.Equal("EXAMINATION_CONFLICT", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Upload_RejectsTheSameBytesAsTheCurrentVersion()
+    {
+        var (db, manager) = await SeededContext(Guid.NewGuid().ToString());
+        var stored = new Dictionary<string, byte[]>();
+        var storage = new Mock<ISupabaseStorage>();
+        storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, Stream, string, CancellationToken>((path, content, _, _) =>
+                stored[path] = ((MemoryStream)content).ToArray())
+            .Returns(Task.CompletedTask);
+        storage.Setup(s => s.DownloadAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string path, string name, CancellationToken _) =>
+                new StoredFileDownload { Content = new MemoryStream(stored[path]), FileName = name, ContentType = "x" });
+        var service = new GivenFileService(db, storage.Object);
+        var file = Docx("a.docx");
+        Assert.True((await service.UploadAsync(file, null, manager)).IsSuccess);
+
+        var again = await service.UploadAsync(file, "another name", manager);
+
+        Assert.Equal("GIVEN_FILE_ALREADY_CURRENT", again.ErrorCode);
+        Assert.Single(stored);
     }
 
     private static async Task<(TestDbContext Db, Guid ManagerId)> SeededContext(string name, params IInterceptor[] interceptors)
