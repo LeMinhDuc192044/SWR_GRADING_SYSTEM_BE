@@ -462,6 +462,10 @@ namespace Infrastructure.Migrations
 
                     b.HasKey("GivenFileId");
 
+                    b.HasIndex("IsCurrent")
+                        .IsUnique()
+                        .HasFilter("is_current");
+
                     b.HasIndex("UploadedById");
 
                     b.ToTable("given_file");

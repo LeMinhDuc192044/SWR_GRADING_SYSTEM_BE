@@ -13,6 +13,7 @@ public class TestDbContext : DbContext, IApplicationDbContext
     public DbSet<Staff> Staff => Set<Staff>();
     public DbSet<PaperSet> PaperSets => Set<PaperSet>();
     public DbSet<Examination> Examinations => Set<Examination>();
+    public DbSet<GivenFile> GivenFiles => Set<GivenFile>();
     public DbSet<StudentSubmission> StudentSubmissions => Set<StudentSubmission>();
     public DbSet<StudentSubmission> Submissions => StudentSubmissions;
     public DbSet<StudentExaminationSession> StudentExaminationSessions => Set<StudentExaminationSession>();
