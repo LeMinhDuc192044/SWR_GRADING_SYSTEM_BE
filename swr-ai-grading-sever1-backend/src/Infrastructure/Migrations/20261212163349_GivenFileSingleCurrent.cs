@@ -16,6 +16,12 @@ namespace Infrastructure.Migrations
                 column: "is_current",
                 unique: true,
                 filter: "is_current");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_given_file_version",
+                table: "given_file",
+                column: "version",
+                unique: true);
         }
 
         /// <inheritdoc />
@@ -23,6 +29,10 @@ namespace Infrastructure.Migrations
         {
             migrationBuilder.DropIndex(
                 name: "IX_given_file_is_current",
+                table: "given_file");
+
+            migrationBuilder.DropIndex(
+                name: "IX_given_file_version",
                 table: "given_file");
         }
     }

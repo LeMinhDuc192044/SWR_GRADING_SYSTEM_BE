@@ -275,6 +275,7 @@ namespace Infrastructure.Migrations
                         .HasColumnName("start_date");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
@@ -467,6 +468,9 @@ namespace Infrastructure.Migrations
                         .HasFilter("is_current");
 
                     b.HasIndex("UploadedById");
+
+                    b.HasIndex("Version")
+                        .IsUnique();
 
                     b.ToTable("given_file");
                 });

@@ -184,6 +184,9 @@ public class AppDbContext : DbContext, IApplicationDbContext
             .HasIndex(file => file.IsCurrent)
             .IsUnique()
             .HasFilter("is_current");
+        builder.Entity<GivenFile>()
+            .HasIndex(file => file.Version)
+            .IsUnique();
 
         base.OnModelCreating(builder);
     }

@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Infrastructure.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261212145329_GivenFileSingleCurrent")]
+    [Migration("20261212163349_GivenFileSingleCurrent")]
     partial class GivenFileSingleCurrent
     {
         /// <inheritdoc />
@@ -278,6 +278,7 @@ namespace Infrastructure.Migrations
                         .HasColumnName("start_date");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
@@ -470,6 +471,9 @@ namespace Infrastructure.Migrations
                         .HasFilter("is_current");
 
                     b.HasIndex("UploadedById");
+
+                    b.HasIndex("Version")
+                        .IsUnique();
 
                     b.ToTable("given_file");
                 });

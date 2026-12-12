@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Xml;
 using Application.Common;
 using Application.Common.Interfaces;
 using Application.DTOs.GivenFiles;
@@ -15,6 +16,7 @@ namespace Application.Services;
 public class GivenFileService : IGivenFileService
 {
     private const long MaxFileSize = 10 * 1024 * 1024;
+    private const int MaxUploadAttempts = 3;
     private const string DocxContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
     private readonly IApplicationDbContext _db;
@@ -64,7 +66,6 @@ public class GivenFileService : IGivenFileService
         var givenFile = new GivenFile
         {
             DisplayName = name,
-            Version = (await _db.GivenFiles.MaxAsync(f => (int?)f.Version, ct) ?? 0) + 1,
             IsCurrent = true,
             CreatedDate = DateTime.UtcNow,
             UploadedById = userId
@@ -73,14 +74,37 @@ public class GivenFileService : IGivenFileService
 
         content.Position = 0;
         await _storage.UploadAsync(givenFile.StoragePath, content, DocxContentType, ct);
-        try
+
+        // The unique indexes reject a version or current flag taken by a concurrent upload; take the next one.
+        for (var attempt = 1; ; attempt++)
         {
-            await ReplaceCurrentAsync(() => _db.GivenFiles.Add(givenFile), ct);
-        }
-        catch
-        {
-            try { await _storage.DeleteAsync(givenFile.StoragePath, CancellationToken.None); } catch { }
-            throw;
+            try
+            {
+                givenFile.Version = (await _db.GivenFiles.MaxAsync(f => (int?)f.Version, ct) ?? 0) + 1;
+                await ReplaceCurrentAsync(() => _db.GivenFiles.Add(givenFile), ct);
+                break;
+            }
+            catch (Exception exception)
+            {
+                // A lost commit acknowledgement also lands here. Delete the object only once the row is
+                // known to be absent; if this check itself fails, the object is kept.
+                if (await _db.GivenFiles.AsNoTracking()
+                        .AnyAsync(f => f.GivenFileId == givenFile.GivenFileId, CancellationToken.None))
+                    break;
+
+                if (exception is DbUpdateException && attempt < MaxUploadAttempts)
+                {
+                    // Forget the rolled back state so the next attempt reads the database again.
+                    foreach (var tracked in _db.GivenFiles.Local.ToList())
+                        _db.GivenFiles.Entry(tracked).State = EntityState.Detached;
+                    continue;
+                }
+
+                try { await _storage.DeleteAsync(givenFile.StoragePath, CancellationToken.None); } catch { }
+                if (exception is DbUpdateException)
+                    return Result<GivenFileDTO>.Failure("Another upload is in progress. Try again.", "GIVEN_FILE_CONFLICT");
+                throw;
+            }
         }
 
         return Result<GivenFileDTO>.Success(ToDto(givenFile, uploader.FullName));
@@ -132,9 +156,18 @@ public class GivenFileService : IGivenFileService
         try
         {
             using var zip = new ZipArchive(content, ZipArchiveMode.Read, leaveOpen: true);
-            return zip.GetEntry("word/document.xml") is not null;
+            var document = zip.GetEntry("word/document.xml");
+            if (document is null || zip.GetEntry("[Content_Types].xml") is null)
+                return false;
+
+            // Streamed and capped so a small archive cannot expand without limit; DTDs stay prohibited.
+            using var reader = XmlReader.Create(document.Open(), new XmlReaderSettings { MaxCharactersInDocument = 50_000_000 });
+            reader.MoveToContent();
+            var isWordDocument = reader.LocalName == "document" && reader.NamespaceURI.Contains("wordprocessingml");
+            while (reader.Read()) { }
+            return isWordDocument;
         }
-        catch (InvalidDataException)
+        catch (Exception exception) when (exception is InvalidDataException or XmlException)
         {
             return false;
         }

@@ -103,6 +103,12 @@ public sealed class GlobalExceptionMiddleware
                 message = unauthEx.Message;
                 break;
 
+            case DbUpdateConcurrencyException:
+                statusCode = StatusCodes.Status409Conflict;
+                errorCode = "CONCURRENCY_CONFLICT";
+                message = "Dữ liệu vừa được thay đổi bởi thao tác khác. Vui lòng tải lại và thử lại.";
+                break;
+
             case DbUpdateException dbUpdateEx:
                 if (dbUpdateEx.InnerException is PostgresException pgEx)
                 {

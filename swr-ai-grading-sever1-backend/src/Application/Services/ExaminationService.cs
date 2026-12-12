@@ -273,8 +273,16 @@ public class ExaminationService : IExaminationService
 
         examination.GivenFileId = givenFileId;
         examination.UpdatedDay = VietnamTime.Now;
-        _repository.Update(examination);
-        await _unitOfWork.SaveChangesAsync(ct);
+        // The entity is tracked, so only the two changed columns are written.
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result<ExaminationDTO>.Failure(
+                "The examination changed while saving. Reload and try again.", "EXAMINATION_CONFLICT");
+        }
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
 

@@ -41,6 +41,7 @@ public class Examination
 
     [Required]
     [Column("status")]
+    [ConcurrencyCheck] // a write based on a stale status must not undo a start or status sync
     public ExaminationStatus Status { get; set; }
 
     [Column("given_file_id")]

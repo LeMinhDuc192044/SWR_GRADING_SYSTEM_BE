@@ -6,6 +6,8 @@ using Application.Services;
 using Application.UnitTests.Helpers;
 using Domain.Entities;
 using Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Moq;
 
 namespace Application.UnitTests;
@@ -87,11 +89,119 @@ public class GivenFileServiceTests
         Assert.Equal("EXAMINATION_NOT_DRAFT", tooLate.ErrorCode);
     }
 
-    private static FakeFile Docx(string name)
+    [Theory]
+    [InlineData("")]
+    [InlineData("<document/>")]
+    [InlineData("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">")]
+    public async Task Upload_RejectsAPackageWithoutAValidWordDocument(string documentXml)
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var service = new GivenFileService(db, new Mock<ISupabaseStorage>(MockBehavior.Strict).Object);
+
+        var result = await service.UploadAsync(Docx("a.docx", documentXml), null, Guid.NewGuid());
+
+        Assert.Equal("INVALID_FILE_TYPE", result.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)] // a concurrent upload took the version: retried
+    [InlineData(true)]  // committed but the acknowledgement was lost
+    public async Task Upload_KeepsTheStoredObject_WhenTheSaveReportsAFailure(bool afterCommit)
+    {
+        var interceptor = new FailOnce(afterCommit);
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(interceptor)
+            .Options;
+        using var db = new TestDbContext(options);
+        var manager = new Staff { Id = Guid.NewGuid(), FullName = "Manager", StaffCode = "M1", Email = "m@test.local" };
+        db.Staff.Add(manager);
+        await db.SaveChangesAsync();
+        var storage = new Mock<ISupabaseStorage>();
+        var service = new GivenFileService(db, storage.Object);
+
+        var result = await service.UploadAsync(Docx("a.docx"), null, manager.Id);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.True(interceptor.Failed);
+        Assert.Single(await service.GetAllAsync());
+        storage.Verify(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SetGivenFile_ReportsAConflict_WhenTheExaminationStartsMeanwhile()
+    {
+        var name = Guid.NewGuid().ToString();
+        using var db = TestDbContextFactory.Create(name);
+        var file = new GivenFile { DisplayName = "v1", Version = 1, StoragePath = "a", IsCurrent = true };
+        var examination = new Examination { Name = "PE", Status = ExaminationStatus.Draft };
+        db.GivenFiles.Add(file);
+        db.Examinations.Add(examination);
+        await db.SaveChangesAsync();
+
+        using (var other = TestDbContextFactory.Create(name))
+        {
+            (await other.Examinations.FindAsync(examination.ExaminationId))!.Status = ExaminationStatus.Ongoing;
+            await other.SaveChangesAsync();
+        }
+
+        var examinations = new Mock<IExaminationRepository>();
+        examinations.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync(examination);
+        examinations.Setup(r => r.Update(It.IsAny<Examination>())).Callback<Examination>(e => db.Examinations.Update(e));
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .Returns<CancellationToken>(ct => db.SaveChangesAsync(ct));
+        var service = new ExaminationService(examinations.Object, Mock.Of<ISemesterRepository>(), Mock.Of<IPaperSetRepository>(), unitOfWork.Object, db);
+
+        var result = await service.SetGivenFileAsync(examination.ExaminationId, file.GivenFileId);
+
+        Assert.Equal("EXAMINATION_CONFLICT", result.ErrorCode);
+    }
+
+    private sealed class FailOnce(bool afterCommit) : SaveChangesInterceptor
+    {
+        public bool Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!afterCommit && !Failed && AddsGivenFile(eventData.Context!))
+            {
+                Failed = true;
+                throw new DbUpdateException("version taken");
+            }
+            return new(result);
+        }
+
+        private bool _added;
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            var isUploadSave = eventData.Context!.ChangeTracker.Entries<GivenFile>().Any();
+            if (afterCommit && !Failed && isUploadSave && !_added)
+            {
+                Failed = _added = true;
+                throw new IOException("acknowledgement lost");
+            }
+            return new(result);
+        }
+
+        private static bool AddsGivenFile(DbContext context) =>
+            context.ChangeTracker.Entries<GivenFile>().Any(e => e.State == EntityState.Added);
+    }
+
+    private static FakeFile Docx(
+        string name,
+        string documentXml = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>")
     {
         var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
-            zip.CreateEntry("word/document.xml");
+        {
+            zip.CreateEntry("[Content_Types].xml");
+            using var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open());
+            writer.Write(documentXml);
+        }
         return new FakeFile(name, stream.ToArray());
     }
 
