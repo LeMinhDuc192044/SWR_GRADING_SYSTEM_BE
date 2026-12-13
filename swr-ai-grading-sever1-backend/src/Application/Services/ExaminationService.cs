@@ -122,7 +122,10 @@ public class ExaminationService : IExaminationService
             CreatedDay = now,
             UpdatedDay = now,
             Status = request.Status,
-            SemesterId = request.SemesterId
+            SemesterId = request.SemesterId,
+            GivenFileId = await _db.GivenFiles.Where(f => f.IsCurrent)
+                .Select(f => (Guid?)f.GivenFileId)
+                .FirstOrDefaultAsync(ct)
         };
 
         foreach (var material in materials)
@@ -218,7 +221,7 @@ public class ExaminationService : IExaminationService
         }
         examination.SemesterId = semesterId;
 
-        _repository.Update(examination);
+        // No Update(): the entity is tracked, and rewriting every column would undo a given file set meanwhile.
         await _unitOfWork.SaveChangesAsync(ct);
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
@@ -250,8 +253,36 @@ public class ExaminationService : IExaminationService
         }
 
         examination.UpdatedDay = VietnamTime.Now;
-        _repository.Update(examination);
         await _unitOfWork.SaveChangesAsync(ct);
+        return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
+    }
+
+    public async Task<Result<ExaminationDTO>> SetGivenFileAsync(Guid id, Guid givenFileId, CancellationToken ct = default)
+    {
+        var examination = await _repository.GetByIdAsync(id, ct);
+        if (examination is null)
+            return Result<ExaminationDTO>.Failure("Không tìm thấy kỳ thi.", "EXAMINATION_NOT_FOUND");
+
+        // From the first exam day on, the template students receive is fixed.
+        if (examination.Status != ExaminationStatus.Draft ||
+            VietnamTime.Today >= await GivenFileLocksOnAsync(examination, ct))
+            return Result<ExaminationDTO>.Failure("Kỳ thi đã tới ngày thi hoặc đã kết thúc nên không đổi được given file.", "GIVEN_FILE_LOCKED");
+
+        if (!await _db.GivenFiles.AnyAsync(f => f.GivenFileId == givenFileId, ct))
+            return Result<ExaminationDTO>.Failure("Không tìm thấy given file.", "GIVEN_FILE_NOT_FOUND");
+
+        examination.GivenFileId = givenFileId;
+        examination.UpdatedDay = VietnamTime.Now;
+        // The entity is tracked, so only the two changed columns are written.
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Result<ExaminationDTO>.Failure(
+                "Kỳ thi vừa được thay đổi, hãy tải lại trang và thử lại.", "EXAMINATION_CONFLICT");
+        }
         return Result<ExaminationDTO>.Success(await ToDtoAsync(examination));
     }
 
@@ -298,12 +329,29 @@ public class ExaminationService : IExaminationService
         return null;
     }
 
+    // The first day anyone sits the examination: its start date, or an earlier session.
+    private async Task<DateOnly> GivenFileLocksOnAsync(Examination examination, CancellationToken ct = default)
+    {
+        var firstSession = await _db.ExaminationSessions.AsNoTracking()
+            .Where(s => s.ExaminationId == examination.ExaminationId && s.Status != ExaminationSessionStatus.CANCELLED)
+            .MinAsync(s => (DateOnly?)s.StartDate, ct);
+        return firstSession < examination.StartDate ? firstSession.Value : examination.StartDate;
+    }
+
     private async Task<ExaminationDTO> ToDtoAsync(Examination examination)
     {
         var materials = await _paperSetRepository.FindAsync(m => m.ExaminationId == examination.ExaminationId && !m.IsDeleted);
         var paperSetIds = materials.Select(material => material.PaperSetId).ToList();
+        var givenFile = examination.GivenFileId is null
+            ? null
+            : await _db.GivenFiles.AsNoTracking()
+                .FirstOrDefaultAsync(f => f.GivenFileId == examination.GivenFileId);
         return new ExaminationDTO
         {
+            GivenFileId = examination.GivenFileId,
+            GivenFileName = givenFile?.DisplayName,
+            GivenFileVersion = givenFile?.Version,
+            GivenFileLocksOn = await GivenFileLocksOnAsync(examination),
             ExaminationId = examination.ExaminationId,
             Name = examination.Name,
             ExaminationType = examination.ExaminationType,

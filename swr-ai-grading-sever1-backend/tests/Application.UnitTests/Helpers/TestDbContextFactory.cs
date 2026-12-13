@@ -13,6 +13,7 @@ public class TestDbContext : DbContext, IApplicationDbContext
     public DbSet<Staff> Staff => Set<Staff>();
     public DbSet<PaperSet> PaperSets => Set<PaperSet>();
     public DbSet<Examination> Examinations => Set<Examination>();
+    public DbSet<GivenFile> GivenFiles => Set<GivenFile>();
     public DbSet<StudentSubmission> StudentSubmissions => Set<StudentSubmission>();
     public DbSet<StudentSubmission> Submissions => StudentSubmissions;
     public DbSet<StudentExaminationSession> StudentExaminationSessions => Set<StudentExaminationSession>();
@@ -57,8 +58,11 @@ public class TestDbContext : DbContext, IApplicationDbContext
         base.OnModelCreating(builder);
     }
 
+    // InMemory has no transactions; a test sets this to make the commit fail.
+    public Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? Transaction { get; set; }
+
     public Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginTransactionAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?>(null);
+        => Task.FromResult(Transaction);
 }
 
 public static class TestDbContextFactory
