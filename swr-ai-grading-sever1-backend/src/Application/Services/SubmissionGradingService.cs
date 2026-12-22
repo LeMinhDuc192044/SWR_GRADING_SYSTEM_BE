@@ -20,6 +20,13 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
     // round 0, and only making a result OFFICIAL opens (and numbers) the next grading round.
     private const int DraftGradingRound = 0;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> _submissionLocks = new();
+    private static readonly Regex GivenFileSectionHeadingRegex = new(
+        @"^[ \t]*(?:Question|Q)[ \t]*\d+\b[^\r\n:：]*[:：][ \t]*\r?$",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+    private static readonly Regex WholeExamZeroRegex = new(
+        @"\b0\s*(?:point|points|điểm|diem)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
 
     private readonly IApplicationDbContext _db;
     private readonly IUnitOfWork _unitOfWork;
@@ -123,6 +130,13 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .Where(c => questionIds.Contains(c.QuestionId))
             .ToListAsync(ct);
         var rubric = BuildRubric(parsedAnswers, criteria);
+        // Only the criteria of the current failing rubric apply to new AI gradings.
+        var failingCriteria = await _db.FailingCriteria.AsNoTracking()
+            .Where(criterion => criterion.FailingRubric.IsCurrent)
+            .OrderBy(criterion => criterion.Code)
+            .ToListAsync(ct);
+        // The Given File can be compared only when it is still the current version.
+        var givenFile = await LoadCurrentGivenFileAsync(submissionId, ct);
 
         GradingResultDto aiResult;
         try
@@ -132,7 +146,10 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
                 .OrderBy(p => p.Question.Title)
                 .Select(p => (Question: p.Question, ParsedAnswer: p))
                 .ToList();
-            aiResult = await _gemini.GradeSubmissionAnswersAsync(pairs, rubric, images, ct);
+            aiResult = await _gemini.GradeSubmissionAnswersAsync(pairs, rubric, images, failingCriteria, givenFile, ct);
+            aiResult = await EnsureFailingCriteriaCheckedAsync(
+                aiResult, pairs, rubric, images, failingCriteria, givenFile, ct);
+            EnforceGivenFileTemplateCompliance(aiResult, parsedAnswers, failingCriteria, givenFile);
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
         {
@@ -172,6 +189,8 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
 
             details.Add(new SubmissionItemDetail { ParsedAnswerId = answer.ParsedAnswerId, Score = score, Comment = comment });
         }
+
+        ApplyFailingCriteria(aiResult, details, parsedAnswers, failingCriteria);
 
         var total = details.Sum(d => d.Score);
         if (total > MaxTotalScore)
@@ -1033,6 +1052,64 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         return images;
     }
 
+    /// <summary>
+    /// Loads the Given File attached to the submission's examination only when it is the current
+    /// version. A missing file or a failed read is not an error: the AI grades without it.
+    /// </summary>
+    private async Task<GivenFileGradingContextDto?> LoadCurrentGivenFileAsync(Guid submissionId, CancellationToken ct)
+    {
+        var submission = await _db.StudentSubmissions.AsNoTracking()
+            .Where(item => item.SubmissionId == submissionId)
+            .Select(item => new { item.ExaminationSessionId, item.StudentId })
+            .FirstOrDefaultAsync(ct);
+        if (submission?.ExaminationSessionId is null)
+            return null;
+
+        var session = await _db.ExaminationSessions.AsNoTracking()
+            .Where(item => item.ExaminationSessionId == submission.ExaminationSessionId.Value)
+            .Select(item => new { item.ExaminationId, item.StartDate })
+            .FirstOrDefaultAsync(ct);
+        if (session is null)
+            return null;
+
+        var givenFileId = await _db.Examinations.AsNoTracking()
+            .Where(examination => examination.ExaminationId == session.ExaminationId)
+            .Select(examination => examination.GivenFileId)
+            .FirstOrDefaultAsync(ct);
+        if (givenFileId is null)
+            return null;
+
+        var givenFile = await _db.GivenFiles.AsNoTracking()
+            .FirstOrDefaultAsync(file => file.GivenFileId == givenFileId.Value && file.IsCurrent, ct);
+        if (givenFile is null)
+            return null;
+
+        var student = await _db.Students.AsNoTracking()
+            .Where(item => item.Id == submission.StudentId)
+            .Select(item => new { item.FullName, item.StudentCode })
+            .FirstOrDefaultAsync(ct);
+
+        try
+        {
+            var file = await _storage.DownloadAsync(givenFile.StoragePath, givenFile.DisplayName, ct);
+            await using var stream = file.Content;
+            var content = await _gemini.ExtractTextFromDocxAsync(stream, ct);
+            return new GivenFileGradingContextDto
+            {
+                DisplayName = givenFile.DisplayName,
+                Version = givenFile.Version,
+                Content = content ?? string.Empty,
+                StudentFullName = student?.FullName ?? string.Empty,
+                StudentCode = student?.StudentCode ?? string.Empty,
+                ExamDate = session.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     // A missing reference image must not fail the grading run; the text/XML evidence still counts.
     private async Task<DocxImageDto?> TryLoadImageAsync(string path, string label, CancellationToken ct)
     {
@@ -1064,6 +1141,279 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         ".webp" => "image/webp",
         _ => "image/png"
     };
+
+    /// <summary>
+    /// Every criterion of the current failing rubric must be checked on each AI grading.
+    /// When the AI leaves criteria out, ask it once more for only the missing criteria and merge.
+    /// </summary>
+    private async Task<GradingResultDto> EnsureFailingCriteriaCheckedAsync(
+        GradingResultDto aiResult,
+        IReadOnlyList<(Question Question, SubmissionParsedAnswer ParsedAnswer)> pairs,
+        string rubric,
+        List<DocxImageDto>? images,
+        IReadOnlyList<FailingCriteria> failingCriteria,
+        GivenFileGradingContextDto? givenFile,
+        CancellationToken ct)
+    {
+        if (failingCriteria.Count == 0)
+            return aiResult;
+
+        var existing = aiResult.FailingCriteriaResults;
+        var checkedCodes = existing
+            .Select(result => result.Code?.Trim())
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var missing = failingCriteria
+            .Where(criterion => !checkedCodes.Contains(criterion.Code.Trim()))
+            .ToList();
+        if (missing.Count == 0)
+            return aiResult;
+
+        var missingCodes = missing
+            .Select(criterion => criterion.Code.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var retry = await _gemini.GradeSubmissionAnswersAsync(pairs, rubric, images, missing, givenFile, ct);
+
+        var merged = existing.ToList();
+        foreach (var result in retry.FailingCriteriaResults)
+        {
+            var code = result.Code?.Trim();
+            if (string.IsNullOrWhiteSpace(code) || !missingCodes.Contains(code))
+                continue;
+            if (merged.Any(item => string.Equals(item.Code?.Trim(), code, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            merged.Add(result);
+        }
+        aiResult.FailingCriteriaResults = merged;
+        return aiResult;
+    }
+
+    /// <summary>
+    /// Adds every triggered failing criterion to the affected answer and to the overall feedback,
+    /// always with its code, so the consequence is visible on the grading result.
+    /// </summary>
+    private static void ApplyFailingCriteria(
+        GradingResultDto aiResult,
+        List<SubmissionItemDetail> details,
+        IReadOnlyList<SubmissionParsedAnswer> parsedAnswers,
+        IReadOnlyList<FailingCriteria> failingCriteria)
+    {
+        if (failingCriteria.Count == 0 || aiResult.FailingCriteriaResults.Count == 0)
+            return;
+
+        var criteriaByCode = failingCriteria
+            .GroupBy(criterion => criterion.Code.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+        var feedbackLines = new List<string>();
+        var zeroWholeExam = false;
+        foreach (var match in aiResult.FailingCriteriaResults)
+        {
+            if (!match.Matched)
+                continue;
+
+            var code = match.Code?.Trim() ?? string.Empty;
+            if (code.Length == 0 || !criteriaByCode.TryGetValue(code, out var criterion))
+                continue;
+
+            if (IsWholeExamZeroConsequence(criterion.Consequence))
+                zeroWholeExam = true;
+
+            var line = $"{criterion.Code} ({criterion.Area}): {criterion.Consequence.Trim()}";
+            var evidence = match.Comment?.Trim();
+            if (!string.IsNullOrWhiteSpace(evidence))
+            {
+                if (evidence.StartsWith(criterion.Code, StringComparison.OrdinalIgnoreCase))
+                    evidence = evidence[criterion.Code.Length..].TrimStart(':', '-', ' ');
+                if (evidence.Length > 0)
+                    line += $" {evidence}";
+            }
+
+            feedbackLines.Add(line);
+
+            var area = string.IsNullOrWhiteSpace(criterion.Area) ? match.Area : criterion.Area;
+            var targetQuestionIds = ResolveQuestionIdsForArea(area, parsedAnswers);
+            foreach (var detail in details)
+            {
+                var questionId = parsedAnswers
+                    .First(answer => answer.ParsedAnswerId == detail.ParsedAnswerId).QuestionId;
+                if (!targetQuestionIds.Contains(questionId))
+                    continue;
+
+                detail.Comment = string.IsNullOrWhiteSpace(detail.Comment)
+                    ? line
+                    : $"{detail.Comment.Trim()}\n{line}";
+            }
+        }
+
+        // A matched criterion whose consequence is a whole-examination zero overrides every score.
+        if (zeroWholeExam)
+        {
+            foreach (var detail in details)
+                detail.Score = 0m;
+        }
+
+        if (feedbackLines.Count == 0)
+            return;
+
+        var existing = aiResult.OverallComment?.Trim();
+        aiResult.OverallComment = string.IsNullOrWhiteSpace(existing)
+            ? string.Join("\n", feedbackLines)
+            : $"{existing}\n{string.Join("\n", feedbackLines)}";
+    }
+
+    private static bool IsWholeExamZeroConsequence(string? consequence)
+    {
+        var text = NormalizeTemplateText(consequence);
+        if (text.Length == 0)
+            return false;
+        var mentionsWholeExam =
+            text.Contains("entire examination") || text.Contains("entire exam") ||
+            text.Contains("whole examination") || text.Contains("whole exam") ||
+            text.Contains("toàn bộ bài thi") || text.Contains("toan bo bai thi");
+        return mentionsWholeExam && WholeExamZeroRegex.IsMatch(text);
+    }
+
+    /// <summary>
+    /// The Given File must be used directly. When the submission does not contain the Given File
+    /// sections, force the template-compliance criterion to matched so its consequence applies.
+    /// </summary>
+    private static void EnforceGivenFileTemplateCompliance(
+        GradingResultDto aiResult,
+        IReadOnlyList<SubmissionParsedAnswer> parsedAnswers,
+        IReadOnlyList<FailingCriteria> failingCriteria,
+        GivenFileGradingContextDto? givenFile)
+    {
+        if (givenFile is null || string.IsNullOrWhiteSpace(givenFile.Content))
+            return;
+
+        var templateCriteria = failingCriteria
+            .Where(criterion =>
+            {
+                var text = $"{criterion.Area} {criterion.FailingDescription}";
+                return text.Contains("template compliance", StringComparison.OrdinalIgnoreCase)
+                       || text.Contains("given file", StringComparison.OrdinalIgnoreCase);
+            })
+            .ToList();
+        if (templateCriteria.Count == 0)
+            return;
+        if (UsesGivenFileTemplate(parsedAnswers, givenFile.Content, out var evidence))
+            return;
+
+        var results = aiResult.FailingCriteriaResults.ToList();
+        foreach (var criterion in templateCriteria)
+        {
+            var code = criterion.Code?.Trim() ?? string.Empty;
+            if (code.Length == 0)
+                continue;
+
+            var comment = $"{criterion.Code}: Submission does not follow the Given File template ({evidence}).";
+            var existing = results.FirstOrDefault(result =>
+                string.Equals(result.Code?.Trim(), code, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+            {
+                results.Add(new FailingCriteriaResultDto
+                {
+                    Code = criterion.Code ?? string.Empty,
+                    Area = criterion.Area ?? string.Empty,
+                    Matched = true,
+                    Comment = comment
+                });
+            }
+            else if (!existing.Matched)
+            {
+                existing.Matched = true;
+                existing.Comment = comment;
+            }
+        }
+        aiResult.FailingCriteriaResults = results;
+    }
+
+    private static bool UsesGivenFileTemplate(
+        IReadOnlyList<SubmissionParsedAnswer> parsedAnswers,
+        string givenFileContent,
+        out string evidence)
+    {
+        evidence = string.Empty;
+        var submissionText = NormalizeTemplateText(string.Join("\n",
+            parsedAnswers.Select(answer => answer.ExtractedText)));
+        // No text to compare: leave the decision to the AI.
+        if (submissionText.Length == 0)
+            return true;
+
+        var headings = ExtractTemplateHeadings(givenFileContent);
+        if (headings.Any(heading => submissionText.Contains(NormalizeTemplateText(heading))))
+            return true;
+
+        var markers = ExtractTemplateMarkers(givenFileContent, headings);
+        if (headings.Count == 0 && markers.Count == 0)
+            return true; // The Given File has no structure to compare.
+
+        var matchedMarkers = markers.Count(marker =>
+            submissionText.Contains(NormalizeTemplateText(marker)));
+        if (markers.Count > 0 && matchedMarkers >= Math.Min(2, markers.Count))
+            return true;
+
+        evidence = headings.Count > 0
+            ? $"missing Given File sections: {string.Join(", ", headings.Take(4))}"
+            : "Given File text is not present in the submission";
+        return false;
+    }
+
+    private static List<string> ExtractTemplateHeadings(string content)
+    {
+        var headings = new List<string>();
+        foreach (Match match in GivenFileSectionHeadingRegex.Matches(content ?? string.Empty))
+        {
+            var heading = match.Value.Trim().TrimEnd(':', '：').Trim();
+            if (heading.Length > 0 && !headings.Contains(heading, StringComparer.OrdinalIgnoreCase))
+                headings.Add(heading);
+        }
+        return headings;
+    }
+
+    private static List<string> ExtractTemplateMarkers(string content, IReadOnlyList<string> headings)
+    {
+        var markers = new List<string>();
+        foreach (var rawLine in (content ?? string.Empty).Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length < 10 || line.Length > 120)
+                continue;
+            if (line.Contains("must replace", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (line.Contains('<') || line.Contains('>'))
+                continue;
+            if (GivenFileSectionHeadingRegex.IsMatch(line))
+                continue;
+            var withoutColon = line.TrimEnd(':', '：').Trim();
+            if (headings.Any(heading => string.Equals(heading, withoutColon, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length < 2)
+                continue;
+            if (!markers.Contains(line, StringComparer.OrdinalIgnoreCase))
+                markers.Add(line);
+        }
+        return markers;
+    }
+
+    private static string NormalizeTemplateText(string? value)
+        => WhitespaceRegex.Replace(value ?? string.Empty, " ").Trim().ToLowerInvariant();
+
+    private static HashSet<Guid> ResolveQuestionIdsForArea(
+        string? area, IReadOnlyList<SubmissionParsedAnswer> parsedAnswers)
+    {
+        var number = ExtractQuestionNumber(area);
+        if (number <= 0)
+            return [];
+
+        return parsedAnswers
+            .Select(answer => answer.Question)
+            .Where(question => ExtractQuestionNumber(question.Title) == number)
+            .Select(question => question.QuestionId)
+            .ToHashSet();
+    }
 
     // An unclear/unreadable image cannot be graded by AI, so the question is handed to the monitor.
     private static string BuildManualGradingComment(string notRecognized)

@@ -138,9 +138,11 @@ public class SubmissionGradingDiagramReferenceTests
                 It.IsAny<IReadOnlyList<(Question Question, SubmissionParsedAnswer ParsedAnswer)>>(),
                 It.IsAny<string>(),
                 It.IsAny<List<DocxImageDto>?>(),
+                It.IsAny<IReadOnlyList<FailingCriteria>?>(),
+                It.IsAny<GivenFileGradingContextDto?>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<IReadOnlyList<(Question, SubmissionParsedAnswer)>, string, List<DocxImageDto>?, CancellationToken>(
-                (pairs, _, images, _) =>
+            .Callback<IReadOnlyList<(Question, SubmissionParsedAnswer)>, string, List<DocxImageDto>?, IReadOnlyList<FailingCriteria>?, GivenFileGradingContextDto?, CancellationToken>(
+                (pairs, _, images, _, _, _) =>
                 {
                     sentPairs = pairs;
                     sentImages = images;

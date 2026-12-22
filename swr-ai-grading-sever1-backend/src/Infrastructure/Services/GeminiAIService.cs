@@ -258,6 +258,7 @@ public sealed class GeminiAIService : IGeminiAIService
         });
         var prompt = $$"""
             Trích xuất câu trả lời của sinh viên cho từng câu hỏi từ bài làm bên dưới.
+            Thứ tự câu trả lời trong bài làm không quan trọng: sinh viên có thể làm câu 3 trước rồi làm câu 1 sau. Nhận diện câu trả lời theo số hiệu hoặc tiêu đề của câu hỏi, KHÔNG theo vị trí xuất hiện.
             Chỉ sử dụng nội dung có trong bài làm, không tự suy luận hoặc bổ sung câu trả lời.
             Trả về đúng một mục cho mỗi question_id được cung cấp; nếu không tìm thấy câu trả lời, extracted_text phải là chuỗi rỗng.
             Với mỗi câu trả lời có sử dụng hình ảnh trong bài làm, thêm image_indexes là danh sách chỉ số hình ảnh bắt đầu từ 1 theo marker [HÌNH ÁNH / SƠ ĐỒ #N]. Nếu không dùng hình ảnh, trả về danh sách rỗng.
@@ -290,6 +291,8 @@ public sealed class GeminiAIService : IGeminiAIService
         IReadOnlyList<(Question Question, SubmissionParsedAnswer ParsedAnswer)> questionAnswers,
         string rubricContent,
         List<DocxImageDto>? images = null,
+        IReadOnlyList<FailingCriteria>? failingCriteria = null,
+        GivenFileGradingContextDto? givenFile = null,
         CancellationToken ct = default)
     {
         if (questionAnswers.Count == 0)
@@ -325,6 +328,50 @@ public sealed class GeminiAIService : IGeminiAIService
                 }).ToList()
             }).ToList();
 
+        var failingCriteriaSection = failingCriteria is { Count: > 0 }
+            ? $"""
+              [FAILING CRITERIA - TIÊU CHÍ LỖI CỦA RUBRIC HIỆN HÀNH (BẮT BUỘC KIỂM TRA)]
+              {JsonSerializer.Serialize(failingCriteria.Select(c => new
+              {
+                  code = c.Code,
+                  area = c.Area,
+                  failing_description = c.FailingDescription,
+                  consequence = c.Consequence
+              }), PromptJsonOptions)}
+              - Với từng failing criterion, đối chiếu bài làm (văn bản, XML, hình ảnh) trong đúng area của nó với failing_description.
+              - Nếu bài làm thỏa failing_description (điều kiện lỗi xảy ra): matched = true, thực hiện consequence cho area đó. consequence ghi đè cách cho điểm thường của rubric: ví dụ "Fail Q1" thì actual_score của câu Q1 = 0; fail một thành phần thì trừ đúng thành phần đó.
+              - Khi matched = true, ghi mã code + consequence + bằng chứng vào comment của câu bị ảnh hưởng và vào overall_comment.
+              - Mỗi failing criterion phải có đúng một mục trong failing_criteria_results: code y nguyên, matched true/false, comment ngắn nêu bằng chứng (khi matched phải bắt đầu bằng code).
+              - KHÔNG được bỏ sót failing criterion nào: mỗi criterion luôn phải có một mục matched true hoặc false, kể cả khi không có lỗi.
+              """
+            : string.Empty;
+
+        // Only a current Given File is sent as the official template for the AI check.
+        var givenFileSection = givenFile is not null
+            ? $"""
+              [GIVEN FILE CHÍNH THỨC - FILE MẪU ĐỀ BÀI (IsCurrent = true)]
+              Tên file: {givenFile.DisplayName} (phiên bản {givenFile.Version})
+              Nội dung file mẫu:
+              {givenFile.Content}
+              [THÔNG TIN ĐỐI CHIẾU CỦA SINH VIÊN]
+              - Họ tên sinh viên: {(string.IsNullOrWhiteSpace(givenFile.StudentFullName) ? "[không có]" : givenFile.StudentFullName)}
+              - Mã sinh viên: {(string.IsNullOrWhiteSpace(givenFile.StudentCode) ? "[không có]" : givenFile.StudentCode)}
+              - Ngày thi (StartDate của examination session, định dạng yyyy-MM-dd): {(string.IsNullOrWhiteSpace(givenFile.ExamDate) ? "[không có]" : givenFile.ExamDate)}
+              - Đây là Given File hiện hành mà sinh viên phải dùng để làm bài. Dùng file này để kiểm tra các failing criterion cần đối chiếu Given File (ví dụ "Mandatory Template Compliance": sinh viên phải làm bài trực tiếp trong Given File, không được tạo tài liệu mới hoặc dùng file khác thay thế).
+              - Kiểm tra thông tin đầu bài trong bài làm so với file mẫu và thông tin đối chiếu ở trên:
+                + Placeholder <author>: phải được thay bằng họ tên đầy đủ và mã sinh viên, ví dụ "Bui Thanh Phong_SE192051" hoặc "Bui Thanh Phong SE192051". Không phân biệt chữ hoa/chữ thường. Sai họ tên, thiếu mã sinh viên, sai mã sinh viên, hoặc còn nguyên placeholder/chữ hướng dẫn (ví dụ "[Student must replace <author> by your full name and studentID]") là lỗi.
+                + Placeholder <date created>: phải được thay bằng ngày thi của examination session ở trên, ví dụ "23 – 02 - 2027" hoặc "23/02/2027" đều hợp lệ (cùng ngày, tháng, năm với ngày thi; mọi dấu phân cách đều được). Sai ngày hoặc còn nguyên placeholder/chữ hướng dẫn là lỗi.
+                + Mọi chữ hướng dẫn của file mẫu còn sót lại trong bài làm (ví dụ "[Student must replace ...]") là lỗi.
+                + Nếu Họ tên hoặc Mã sinh viên ở trên là "[không có]" thì bỏ qua phần kiểm tra tương ứng.
+              - Khi thông tin đầu bài sai: ghi rõ thông tin sai, giá trị bắt buộc và giá trị sinh viên đã điền vào comment của câu chứa thông tin đó (nếu xác định được câu) và vào overall_comment. Nếu một failing criterion bao trùm lỗi này (ví dụ "Mandatory Template Compliance"), đặt matched = true và ghi mã code trong comment.
+              - Thứ tự câu trả lời không quan trọng: sinh viên có thể làm câu 3 trước rồi làm câu 1 sau. Chỉ chấm nội dung từng câu theo question_id, KHÔNG trừ điểm vì thứ tự câu.
+              - Chỉ kết luận vi phạm Given File khi có bằng chứng từ bài làm đối chiếu với Given File này.
+              """
+            : """
+              [GIVEN FILE CHÍNH THỨC: KHÔNG CÓ (IsCurrent = false hoặc chưa gán)]
+              - Không có Given File hiện hành để đối chiếu. KHÔNG kết luận sinh viên vi phạm các failing criterion cần kiểm tra Given File (ví dụ "Mandatory Template Compliance"); đặt matched = false và nêu lý do không có Given File hiện hành.
+              """;
+
         var prompt = $$$"""
             Bạn là máy chấm thi. Chỉ đối chiếu bài làm với tiêu chí chấm. KHÔNG khen, KHÔNG động viên, KHÔNG nhận xét cảm tính.
 
@@ -333,6 +380,13 @@ public sealed class GeminiAIService : IGeminiAIService
 
             [BÀI LÀM CỦA SINH VIÊN THEO TỪNG CÂU]
             {{{JsonSerializer.Serialize(studentAnswersData, PromptJsonOptions)}}}
+
+            {{{givenFileSection}}}
+
+            {{{failingCriteriaSection}}}
+
+            [THỨ TỰ CÂU TRẢ LỜI]
+            - Thứ tự câu trả lời trong bài làm không quan trọng: sinh viên có thể làm câu 3 trước rồi làm câu 1 sau. Chỉ chấm từng câu theo question_id, KHÔNG trừ điểm và KHÔNG nhận xét vì thứ tự câu.
 
             Mỗi câu có tối đa 3 nguồn bằng chứng:
             - student_answer_text: văn bản sinh viên viết.
@@ -386,7 +440,15 @@ public sealed class GeminiAIService : IGeminiAIService
                 }
             ],
             "missing_items": [],
-            "overall_comment": ""
+            "overall_comment": "",
+            "failing_criteria_results": [
+                {
+                "code": "FC-01",
+                "area": "Q1 – Cover page",
+                "matched": true,
+                "comment": "FC-01: sinh viên để trống tên dự án."
+                }
+            ]
             }
             """;
 

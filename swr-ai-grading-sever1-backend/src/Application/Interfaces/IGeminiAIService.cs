@@ -17,6 +17,8 @@ public interface IGeminiAIService
         IReadOnlyList<(Question Question, SubmissionParsedAnswer ParsedAnswer)> questionAnswers,
         string rubricContent,
         List<DocxImageDto>? images = null,
+        IReadOnlyList<FailingCriteria>? failingCriteria = null,
+        GivenFileGradingContextDto? givenFile = null,
         CancellationToken ct = default);
 }
 
