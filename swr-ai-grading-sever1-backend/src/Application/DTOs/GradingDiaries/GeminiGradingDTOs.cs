@@ -41,8 +41,36 @@ public sealed class GradingResultDto
     [JsonPropertyName("overall_comment")]
     public string OverallComment { get; set; } = string.Empty;
 
+    [JsonPropertyName("failing_criteria_results")]
+    public IReadOnlyList<FailingCriteriaResultDto> FailingCriteriaResults { get; set; } = [];
+
     [JsonIgnore]
     public string RawAiLogJson { get; set; } = string.Empty;
+}
+
+public sealed class FailingCriteriaResultDto
+{
+    [JsonPropertyName("code")]
+    public string Code { get; set; } = string.Empty;
+
+    [JsonPropertyName("area")]
+    public string Area { get; set; } = string.Empty;
+
+    [JsonPropertyName("matched")]
+    public bool Matched { get; set; }
+
+    [JsonPropertyName("comment")]
+    public string Comment { get; set; } = string.Empty;
+}
+
+public sealed class GivenFileGradingContextDto
+{
+    public string DisplayName { get; set; } = string.Empty;
+    public int Version { get; set; }
+    public string Content { get; set; } = string.Empty;
+    public string StudentFullName { get; set; } = string.Empty;
+    public string StudentCode { get; set; } = string.Empty;
+    public string ExamDate { get; set; } = string.Empty;
 }
 
 public sealed class DocxImageDto

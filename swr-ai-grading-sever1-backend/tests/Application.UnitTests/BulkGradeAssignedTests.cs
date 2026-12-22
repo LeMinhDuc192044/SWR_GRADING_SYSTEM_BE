@@ -39,6 +39,8 @@ public class BulkGradeAssignedTests
                 It.IsAny<IReadOnlyList<(Question Question, SubmissionParsedAnswer ParsedAnswer)>>(),
                 It.IsAny<string>(),
                 It.IsAny<List<DocxImageDto>?>(),
+                It.IsAny<IReadOnlyList<FailingCriteria>?>(),
+                It.IsAny<GivenFileGradingContextDto?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new GradingResultDto
             {

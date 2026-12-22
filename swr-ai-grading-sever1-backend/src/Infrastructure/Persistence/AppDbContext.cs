@@ -18,6 +18,8 @@ public class AppDbContext : DbContext, IApplicationDbContext
     public DbSet<PaperSet> PaperSets => Set<PaperSet>();
     public DbSet<Examination> Examinations => Set<Examination>();
     public DbSet<GivenFile> GivenFiles => Set<GivenFile>();
+    public DbSet<FailingRubric> FailingRubrics => Set<FailingRubric>();
+    public DbSet<FailingCriteria> FailingCriteria => Set<FailingCriteria>();
     public DbSet<StudentSubmission> StudentSubmissions => Set<StudentSubmission>();
     public DbSet<StudentSubmission> Submissions => StudentSubmissions;
     public DbSet<StudentExaminationSession> StudentExaminationSessions => Set<StudentExaminationSession>();

@@ -11,6 +11,8 @@ public interface IApplicationDbContext
     DbSet<PaperSet> PaperSets { get; }
     DbSet<Examination> Examinations { get; }
     DbSet<GivenFile> GivenFiles { get; }
+    DbSet<FailingRubric> FailingRubrics { get; }
+    DbSet<FailingCriteria> FailingCriteria { get; }
     DbSet<StudentSubmission> StudentSubmissions { get; }
     DbSet<StudentSubmission> Submissions { get; }
     DbSet<StudentExaminationSession> StudentExaminationSessions { get; }
