@@ -129,6 +129,116 @@ public class FailingRubricServiceTests
         Assert.Empty(db.FailingCriteria);
     }
 
+    [Fact]
+    public async Task Preview_ReturnsTheParsedCriteriaWithoutSaving()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var service = new FailingRubricService(
+            db, Mock.Of<ISupabaseStorage>(), new FailingRubricExcelParser());
+
+        var result = await service.PreviewAsync(Workbook());
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(2, result.Data!.CriteriaCount);
+        Assert.Equal("FC-01", result.Data.Criteria[0].Code);
+        Assert.Equal("Fail Q1", result.Data.Criteria[0].Consequence);
+        Assert.Empty(db.FailingRubrics);
+        Assert.Empty(db.FailingCriteria);
+    }
+
+    [Fact]
+    public async Task Template_IsAValidWorkbookTheParserAccepts()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var service = new FailingRubricService(
+            db, Mock.Of<ISupabaseStorage>(), new FailingRubricExcelParser());
+
+        var content = service.GenerateTemplate();
+        using var stream = new MemoryStream(content);
+        var rows = new FailingRubricExcelParser().Read(stream);
+
+        var row = Assert.Single(rows);
+        Assert.Equal("FC-01", row.Code);
+        Assert.Equal("Q1 - Cover page", row.Area);
+    }
+
+    [Fact]
+    public async Task UpdateExamination_LinksTheRubricAndRejectsUnknownExamination()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var uploader = AddStaff(db);
+        var examination = new Examination
+        {
+            Name = "Exam",
+            StartDate = new DateOnly(2026, 1, 1),
+            EndDate = new DateOnly(2026, 1, 2),
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow,
+            SemesterId = Guid.NewGuid()
+        };
+        db.Examinations.Add(examination);
+        await db.SaveChangesAsync();
+        var service = new FailingRubricService(
+            db, Mock.Of<ISupabaseStorage>(), new FailingRubricExcelParser());
+
+        var created = await service.UploadAsync(Workbook(), null, uploader.Id);
+        var rubricId = created.Data!.FailingRubricId;
+        Assert.Null(created.Data.ExaminationId);
+
+        var linked = await service.UpdateExaminationAsync(rubricId, examination.ExaminationId);
+        Assert.True(linked.IsSuccess, linked.Error);
+        Assert.Equal(examination.ExaminationId, linked.Data!.ExaminationId);
+        Assert.Equal(examination.ExaminationId, db.FailingRubrics.Single().ExaminationId);
+
+        var missing = await service.UpdateExaminationAsync(rubricId, Guid.NewGuid());
+        Assert.Equal("EXAMINATION_NOT_FOUND", missing.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateCriteria_ChangesTheRowAndReturnsAllCriteria_AndGetAllIncludesCriteria()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var uploader = AddStaff(db);
+        await db.SaveChangesAsync();
+        var service = new FailingRubricService(
+            db, Mock.Of<ISupabaseStorage>(), new FailingRubricExcelParser());
+
+        var created = await service.UploadAsync(Workbook(), null, uploader.Id);
+        var rubricId = created.Data!.FailingRubricId;
+        var criterionId = created.Data.Criteria[0].FailingCriteriaId;
+
+        var updated = await service.UpdateCriteriaAsync(
+            criterionId,
+            new Application.DTOs.FailingRubrics.UpdateFailingCriteriaRequest
+            {
+                Code = "FC-01",
+                Area = "Q1 - Cover page",
+                FailingDescription = "Updated condition.",
+                Consequence = "Fail whole paper"
+            });
+        Assert.True(updated.IsSuccess, updated.Error);
+        Assert.Equal("Updated condition.", updated.Data!.Criteria[0].FailingDescription);
+        Assert.Equal("Fail whole paper", updated.Data.Criteria[0].Consequence);
+        Assert.Equal("Updated condition.", db.FailingCriteria.Single(row => row.FailingCriteriaId == criterionId).FailingDescription);
+
+        var invalid = await service.UpdateCriteriaAsync(
+            criterionId, new Application.DTOs.FailingRubrics.UpdateFailingCriteriaRequest());
+        Assert.Equal("INVALID_FAILING_CRITERIA", invalid.ErrorCode);
+
+        var missing = await service.UpdateCriteriaAsync(
+            Guid.NewGuid(), new Application.DTOs.FailingRubrics.UpdateFailingCriteriaRequest
+            {
+                Code = "FC-01", Area = "Area", FailingDescription = "Desc", Consequence = "Fail"
+            });
+        Assert.Equal("FAILING_CRITERIA_NOT_FOUND", missing.ErrorCode);
+
+        var all = await service.GetAllAsync();
+        var rubric = Assert.Single(all);
+        Assert.Equal(2, rubric.CriteriaCount);
+        Assert.Equal(2, rubric.Criteria.Count);
+        Assert.Contains(rubric.Criteria, item => item.FailingDescription == "Updated condition.");
+    }
+
     private static Staff AddStaff(TestDbContext db)
     {
         var staff = new Staff

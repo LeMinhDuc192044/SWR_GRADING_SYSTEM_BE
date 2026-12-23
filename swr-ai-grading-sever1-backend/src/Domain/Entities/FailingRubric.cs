@@ -42,5 +42,11 @@ public class FailingRubric
     [ForeignKey(nameof(UploadedById))]
     public Staff UploadedBy { get; set; } = null!;
 
+    [Column("ExaminationId")]
+    public Guid? ExaminationId { get; set; }
+
+    [ForeignKey(nameof(ExaminationId))]
+    public Examination? Examination { get; set; }
+
     public ICollection<FailingCriteria> FailingCriteria { get; set; } = [];
 }

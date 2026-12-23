@@ -2,6 +2,7 @@ using Application.Common;
 using Application.Common.Interfaces;
 using Application.DTOs.FailingRubrics;
 using Application.Interfaces;
+using ClosedXML.Excel;
 using Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -48,7 +49,20 @@ public sealed class FailingRubricService : IFailingRubricService
                 CreatedDate = rubric.CreatedDate,
                 UploadedById = rubric.UploadedById,
                 UploadedByName = rubric.UploadedBy.FullName,
-                CriteriaCount = rubric.FailingCriteria.Count
+                ExaminationId = rubric.ExaminationId,
+                CriteriaCount = rubric.FailingCriteria.Count,
+                Criteria = rubric.FailingCriteria
+                    .OrderBy(criterion => criterion.Code)
+                    .Select(criterion => new FailingCriteriaDTO
+                    {
+                        FailingCriteriaId = criterion.FailingCriteriaId,
+                        Code = criterion.Code,
+                        Area = criterion.Area,
+                        FailingDescription = criterion.FailingDescription,
+                        Consequence = criterion.Consequence,
+                        CreatedDate = criterion.CreatedDate
+                    })
+                    .ToList()
             })
             .ToListAsync(ct);
 
@@ -208,6 +222,138 @@ public sealed class FailingRubricService : IFailingRubricService
             ToDetail(rubric, rubric.UploadedBy?.FullName ?? string.Empty));
     }
 
+    public async Task<Result<FailingRubricDetailDTO>> UpdateExaminationAsync(
+        Guid id, Guid? examinationId, CancellationToken ct = default)
+    {
+        var rubric = await _db.FailingRubrics
+            .Include(item => item.UploadedBy)
+            .Include(item => item.FailingCriteria)
+            .FirstOrDefaultAsync(item => item.FailingRubricId == id, ct);
+        if (rubric is null)
+            return Result<FailingRubricDetailDTO>.Failure("Failing rubric not found.", "FAILING_RUBRIC_NOT_FOUND");
+
+        if (examinationId.HasValue)
+        {
+            var exists = await _db.Examinations.AsNoTracking()
+                .AnyAsync(item => item.ExaminationId == examinationId.Value, ct);
+            if (!exists)
+                return Result<FailingRubricDetailDTO>.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
+        }
+
+        rubric.ExaminationId = examinationId;
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException exception)
+        {
+            _logger?.LogError(exception, "Could not update examination of failing rubric {Id}", rubric.FailingRubricId);
+            return Result<FailingRubricDetailDTO>.Failure(
+                "Could not save the failing rubric, try again later.", "FAILING_RUBRIC_SAVE_ERROR");
+        }
+
+        return Result<FailingRubricDetailDTO>.Success(
+            ToDetail(rubric, rubric.UploadedBy?.FullName ?? string.Empty));
+    }
+
+    public async Task<Result<FailingRubricDetailDTO>> UpdateCriteriaAsync(
+        Guid criteriaId, UpdateFailingCriteriaRequest request, CancellationToken ct = default)
+    {
+        var criterion = await _db.FailingCriteria
+            .Include(item => item.FailingRubric)
+            .ThenInclude(rubric => rubric.UploadedBy)
+            .FirstOrDefaultAsync(item => item.FailingCriteriaId == criteriaId, ct);
+        if (criterion is null)
+            return Result<FailingRubricDetailDTO>.Failure("Failing criteria not found.", "FAILING_CRITERIA_NOT_FOUND");
+
+        var rubric = criterion.FailingRubric;
+
+        var code = request.Code?.Trim() ?? string.Empty;
+        var area = request.Area?.Trim() ?? string.Empty;
+        var description = request.FailingDescription?.Trim() ?? string.Empty;
+        var consequence = request.Consequence?.Trim() ?? string.Empty;
+
+        if (code.Length == 0 || area.Length == 0 || description.Length == 0 || consequence.Length == 0)
+            return Result<FailingRubricDetailDTO>.Failure(
+                "Code, area, failing description and consequence are required.", "INVALID_FAILING_CRITERIA");
+        if (code.Length > 50)
+            return Result<FailingRubricDetailDTO>.Failure(
+                "Code must be 50 characters or fewer.", "INVALID_FAILING_CRITERIA");
+        if (area.Length > 255)
+            return Result<FailingRubricDetailDTO>.Failure(
+                "Area must be 255 characters or fewer.", "INVALID_FAILING_CRITERIA");
+
+        criterion.Code = code;
+        criterion.Area = area;
+        criterion.FailingDescription = description;
+        criterion.Consequence = consequence;
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException exception)
+        {
+            _logger?.LogError(exception, "Could not update failing criteria {CriteriaId}", criterion.FailingCriteriaId);
+            return Result<FailingRubricDetailDTO>.Failure(
+                "Could not save the failing criteria, try again later.", "FAILING_RUBRIC_SAVE_ERROR");
+        }
+
+        await _db.FailingCriteria
+            .Where(item => item.FailingRubricId == rubric.FailingRubricId && item.FailingCriteriaId != criterion.FailingCriteriaId)
+            .LoadAsync(ct);
+        return Result<FailingRubricDetailDTO>.Success(
+            ToDetail(rubric, rubric.UploadedBy?.FullName ?? string.Empty));
+    }
+
+    public async Task<Result<FailingRubricPreviewDTO>> PreviewAsync(
+        IDocumentFile file, CancellationToken ct = default)
+    {
+        var preparedResult = await PrepareAsync(file, ct);
+        if (!preparedResult.IsSuccess)
+            return Result<FailingRubricPreviewDTO>.Failure(preparedResult.Error!, preparedResult.ErrorCode);
+
+        var rows = preparedResult.Data!.Rows;
+        return Result<FailingRubricPreviewDTO>.Success(new FailingRubricPreviewDTO
+        {
+            FileName = NormalizeFileName(file.FileName),
+            Criteria = rows.Select(row => new FailingCriteriaDTO
+            {
+                Code = row.Code,
+                Area = row.Area,
+                FailingDescription = row.FailingDescription,
+                Consequence = row.Consequence
+            }).ToList()
+        });
+    }
+
+    public byte[] GenerateTemplate()
+    {
+        using var workbook = new XLWorkbook();
+        var worksheet = workbook.Worksheets.Add("Failing Criteria");
+
+        worksheet.Cell(1, 1).Value = "ID";
+        worksheet.Cell(1, 2).Value = "Area";
+        worksheet.Cell(1, 3).Value = "Failing condition";
+        worksheet.Cell(1, 4).Value = "Result";
+
+        var headerRange = worksheet.Range(1, 1, 1, 4);
+        headerRange.Style.Font.Bold = true;
+        headerRange.Style.Fill.BackgroundColor = XLColor.FromArgb(220, 230, 241);
+        headerRange.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+
+        worksheet.Cell(2, 1).Value = "FC-01";
+        worksheet.Cell(2, 2).Value = "Q1 - Cover page";
+        worksheet.Cell(2, 3).Value = "Missing project name.";
+        worksheet.Cell(2, 4).Value = "Fail Q1";
+
+        worksheet.Columns().AdjustToContents();
+
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+        return stream.ToArray();
+    }
+
     public async Task<Result> DeleteAsync(Guid id, CancellationToken ct = default)
     {
         var rubric = await _db.FailingRubrics
@@ -318,6 +464,7 @@ public sealed class FailingRubricService : IFailingRubricService
         CreatedDate = rubric.CreatedDate,
         UploadedById = rubric.UploadedById,
         UploadedByName = uploadedByName,
+        ExaminationId = rubric.ExaminationId,
         CriteriaCount = rubric.FailingCriteria.Count,
         Criteria = rubric.FailingCriteria
             .OrderBy(criterion => criterion.Code)
