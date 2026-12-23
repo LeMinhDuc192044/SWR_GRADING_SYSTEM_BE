@@ -232,11 +232,19 @@ public class FailingRubricServiceTests
             });
         Assert.Equal("FAILING_CRITERIA_NOT_FOUND", missing.ErrorCode);
 
-        var all = await service.GetAllAsync();
-        var rubric = Assert.Single(all);
+        var all = await service.GetAllAsync(new Application.Common.PagedRequest { Page = 1, PageSize = 20 });
+        var rubric = Assert.Single(all.Items);
+        Assert.Equal(1, all.TotalCount);
+        Assert.Equal(1, all.Page);
+        Assert.Equal(20, all.PageSize);
         Assert.Equal(2, rubric.CriteriaCount);
         Assert.Equal(2, rubric.Criteria.Count);
         Assert.Contains(rubric.Criteria, item => item.FailingDescription == "Updated condition.");
+
+        var page = await service.GetAllAsync(new Application.Common.PagedRequest { Page = 2, PageSize = 1 });
+        Assert.Empty(page.Items);
+        Assert.Equal(1, page.TotalCount);
+        Assert.Equal(2, page.Page);
     }
 
     private static Staff AddStaff(TestDbContext db)

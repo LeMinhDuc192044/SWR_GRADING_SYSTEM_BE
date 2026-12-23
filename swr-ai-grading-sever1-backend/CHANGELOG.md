@@ -5,7 +5,7 @@
 - FailingRubrics: thêm API `POST /api/failing-rubrics/preview` xem trước file upload, không ghi DB
 - FailingRubrics: thêm API `GET /api/failing-rubrics/template` tải file Excel mẫu
 - FailingRubrics: thêm API `PUT /api/failing-rubrics/criteria/{criteriaId}` cập nhật từng failing criteria (Code, Area, FailingDescription, Consequence)
-- FailingRubrics: `GET /api/failing-rubrics` trả về đầy đủ danh sách `Criteria` của từng rubric
+- FailingRubrics: `GET /api/failing-rubrics` trả về đầy đủ danh sách `Criteria` của từng rubric và hỗ trợ phân trang bằng query `page`, `pageSize` (trả về `PagedResult`)
 
 ## Next
 - Mã hóa CCCD trong DB (AES-256)
