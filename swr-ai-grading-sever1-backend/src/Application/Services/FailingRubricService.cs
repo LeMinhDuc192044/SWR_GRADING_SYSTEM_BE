@@ -35,10 +35,17 @@ public sealed class FailingRubricService : IFailingRubricService
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<FailingRubricDTO>> GetAllAsync(CancellationToken ct = default) =>
-        await _db.FailingRubrics.AsNoTracking()
+    public async Task<PagedResult<FailingRubricDTO>> GetAllAsync(
+        PagedRequest request, CancellationToken ct = default)
+    {
+        var query = _db.FailingRubrics.AsNoTracking()
             .OrderByDescending(rubric => rubric.Version)
-            .ThenByDescending(rubric => rubric.CreatedDate)
+            .ThenByDescending(rubric => rubric.CreatedDate);
+
+        var totalCount = await query.CountAsync(ct);
+        var items = await query
+            .Skip((request.Page - 1) * request.PageSize)
+            .Take(request.PageSize)
             .Select(rubric => new FailingRubricDTO
             {
                 FailingRubricId = rubric.FailingRubricId,
@@ -65,6 +72,15 @@ public sealed class FailingRubricService : IFailingRubricService
                     .ToList()
             })
             .ToListAsync(ct);
+
+        return new PagedResult<FailingRubricDTO>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = request.Page,
+            PageSize = request.PageSize
+        };
+    }
 
     public async Task<Result<FailingRubricDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default)
     {

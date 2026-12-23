@@ -6,7 +6,7 @@ namespace Application.Interfaces;
 
 public interface IFailingRubricService
 {
-    Task<IReadOnlyList<FailingRubricDTO>> GetAllAsync(CancellationToken ct = default);
+    Task<PagedResult<FailingRubricDTO>> GetAllAsync(PagedRequest request, CancellationToken ct = default);
     Task<Result<FailingRubricDetailDTO>> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<Result<FailingRubricDetailDTO>> UploadAsync(
         IDocumentFile file, string? fileDescription, Guid userId, CancellationToken ct = default);

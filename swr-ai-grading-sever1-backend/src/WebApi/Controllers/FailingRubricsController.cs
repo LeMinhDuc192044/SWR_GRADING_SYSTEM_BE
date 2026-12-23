@@ -21,8 +21,8 @@ public sealed class FailingRubricsController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetAll(CancellationToken ct) =>
-        Ok(ApiResponse.Success(await _service.GetAllAsync(ct)));
+    public async Task<IActionResult> GetAll([FromQuery] PagedRequest request, CancellationToken ct) =>
+        Ok(ApiResponse.Success(await _service.GetAllAsync(request, ct)));
 
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct) =>
