@@ -138,7 +138,7 @@ public class WorkflowCreationRulesTests
     }
 
     [Fact]
-    public async Task ExaminationSessionCreate_WithUsedPaperSetInClosedSemester_IsRejected()
+    public async Task ExaminationSessionCreate_WithUsedPaperSet_CanReuseIt()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
         var (_, examination) = await SeedExaminationAsync(
@@ -168,9 +168,9 @@ public class WorkflowCreationRulesTests
                 PaperSetId = paperSet.PaperSetId
             });
 
-        Assert.False(result.IsSuccess);
-        Assert.Equal("SEMESTER_CLOSED", result.ErrorCode);
-        Assert.Empty(await db.ExaminationSessions.ToListAsync());
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Single(await db.ExaminationSessions.ToListAsync());
+        Assert.Equal(PaperSetStatus.Used, paperSet.Status);
     }
 
     [Fact]
@@ -200,7 +200,7 @@ public class WorkflowCreationRulesTests
             .CreateAsync("Paper", examination.ExaminationId, questions, [RubricFile()], Guid.NewGuid());
 
         Assert.False(result.IsSuccess);
-        Assert.Equal("EXAMINATION_NOT_OPEN", result.ErrorCode);
+        Assert.Equal("EXAMINATION_NOT_ONGOING", result.ErrorCode);
         paperSetRepository.Verify(
             r => r.AddAsync(It.IsAny<PaperSet>(), It.IsAny<CancellationToken>()), Times.Never);
     }

@@ -112,6 +112,11 @@ public class ExaminationService : IExaminationService
         if (endDate < request.StartDate)
             return Result<ExaminationDTO>.Failure("Examination end date must be on or after start date.", "INVALID_EXAMINATION");
 
+        if (request.StartDate < semester.StartDate || endDate > semester.EndDate)
+            return Result<ExaminationDTO>.Failure(
+                $"Examination dates must be within the semester ({semester.StartDate:yyyy-MM-dd} to {semester.EndDate:yyyy-MM-dd}).",
+                "EXAMINATION_DATE_OUT_OF_SEMESTER");
+
         var now = VietnamTime.Now;
         var examination = new Examination
         {
@@ -158,8 +163,13 @@ public class ExaminationService : IExaminationService
 
         var startDate = request.StartDate ?? examination.StartDate;
         var endDate = request.EndDate ?? (examination.EndDate == default ? startDate : examination.EndDate);
-        if (endDate < startDate)
-            return Result<ExaminationDTO>.Failure("Examination end date must be on or after start date.", "INVALID_EXAMINATION");
+        if (startDate >= endDate)
+            return Result<ExaminationDTO>.Failure("Examination start date must be before end date.", "INVALID_EXAMINATION");
+
+        if (startDate < semester.StartDate || endDate > semester.EndDate)
+            return Result<ExaminationDTO>.Failure(
+                $"Examination dates must be within the semester ({semester.StartDate:yyyy-MM-dd} to {semester.EndDate:yyyy-MM-dd}).",
+                "EXAMINATION_DATE_OUT_OF_SEMESTER");
 
         var linkedMaterials = await _paperSetRepository.FindAsync(
             material => material.ExaminationId == examination.ExaminationId && !material.IsDeleted,

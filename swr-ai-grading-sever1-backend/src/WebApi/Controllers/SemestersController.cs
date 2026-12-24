@@ -123,14 +123,32 @@ public class SemestersController : ControllerBase
     public async Task<IActionResult> AddStudents(
         Guid id,
         [FromBody] List<AddStudentToSemesterRequest> requests,
+        [FromQuery] PagedRequest paging,
         CancellationToken ct)
     {
-        var result = await _service.AddStudentsAsync(id, requests, ct);
+        var result = await _service.AddStudentsAsync(id, requests, ct, paging);
         if (result.IsSuccess)
             return Ok(ApiResponse.Success(result.Data));
         if (result.ErrorCode == "SEMESTER_NOT_FOUND")
             return NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode));
         return BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+    }
+
+    // Students enrolled in the semester (added by hand or imported from Excel) with their monitor.
+    [HttpGet("{id:guid}/students")]
+    [Authorize(Roles = "Admin,Examiner,Manager")]
+    public async Task<IActionResult> GetStudents(
+        Guid id,
+        [FromQuery] PagedRequest request,
+        [FromQuery] string? search,
+        CancellationToken ct)
+    {
+        var result = await _service.GetStudentsAsync(id, request, search, ct);
+        if (result.IsSuccess)
+            return Ok(ApiResponse.Success(result.Data));
+        return result.ErrorCode == "SEMESTER_NOT_FOUND"
+            ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
+            : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
     }
 
     [HttpGet("students/import-template")]
@@ -147,7 +165,7 @@ public class SemestersController : ControllerBase
     [HttpPost("{id:guid}/students/import-excel")]
     [Authorize(Roles = "Admin,Examiner,Manager")]
     [Consumes("multipart/form-data")]
-    public async Task<IActionResult> ImportStudents(Guid id, IFormFile? file, CancellationToken ct)
+    public async Task<IActionResult> ImportStudents(Guid id, IFormFile? file, [FromQuery] PagedRequest paging, CancellationToken ct)
     {
         if (file is null || file.Length == 0)
             return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
@@ -163,7 +181,7 @@ public class SemestersController : ControllerBase
         await file.CopyToAsync(stream, ct);
         stream.Position = 0;
 
-        var result = await _service.ImportStudentsFromExcelAsync(id, stream, ct);
+        var result = await _service.ImportStudentsFromExcelAsync(id, stream, ct, paging);
         if (!result.IsSuccess)
             return result.ErrorCode == "SEMESTER_NOT_FOUND"
                 ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
@@ -171,7 +189,7 @@ public class SemestersController : ControllerBase
 
         // Some rows failed (duplicate, unknown code and so on): the valid rows are imported, but the
         // call reports the failure with HTTP 400 and keeps the detail of every bad row.
-        if (result.Data!.Errors.Count > 0)
+        if (result.Data!.ErrorCount > 0)
             return BadRequest(ApiResponse.FailureWithData(
                 result.Data,
                 400,
@@ -184,7 +202,7 @@ public class SemestersController : ControllerBase
     [HttpPost("{id:guid}/students/import-excel/preview")]
     [Authorize(Roles = "Admin,Examiner,Manager")]
     [Consumes("multipart/form-data")]
-    public async Task<IActionResult> PreviewImportStudents(Guid id, IFormFile? file, CancellationToken ct)
+    public async Task<IActionResult> PreviewImportStudents(Guid id, IFormFile? file, [FromQuery] PagedRequest paging, CancellationToken ct)
     {
         if (file is null || file.Length == 0)
             return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
@@ -200,11 +218,19 @@ public class SemestersController : ControllerBase
         await file.CopyToAsync(stream, ct);
         stream.Position = 0;
 
-        var result = await _service.PreviewStudentsFromExcelAsync(id, stream, ct);
+        var result = await _service.PreviewStudentsFromExcelAsync(id, stream, ct, paging);
         if (!result.IsSuccess)
             return result.ErrorCode == "SEMESTER_NOT_FOUND"
                 ? NotFound(ApiResponse.Failure(404, result.Error!, result.ErrorCode))
                 : BadRequest(ApiResponse.Failure(400, result.Error!, result.ErrorCode));
+
+        // Some rows would fail: report the error with HTTP 400, but keep every successful and bad row.
+        if (result.Data!.ErrorCount > 0)
+            return BadRequest(ApiResponse.FailureWithData(
+                result.Data,
+                400,
+                "Some rows could not be imported.",
+                "IMPORT_COMPLETED_WITH_ERRORS"));
 
         return Ok(ApiResponse.Success(result.Data));
     }

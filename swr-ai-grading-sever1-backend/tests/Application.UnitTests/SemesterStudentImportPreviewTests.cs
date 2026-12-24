@@ -1,3 +1,4 @@
+using Application.Common;
 using Application.Common.Interfaces;
 using Application.Interfaces;
 using Application.Services;
@@ -101,14 +102,103 @@ public class SemesterStudentImportPreviewTests
         Assert.Equal(3, preview.TotalRows);
         Assert.Equal(1, preview.SuccessCount);
         Assert.Equal(2, preview.FailureCount);
-        Assert.Equal(2, preview.Errors.Count);
+        Assert.Equal(2, preview.Errors.TotalCount);
+        Assert.Equal(2, preview.Errors.Items.Count);
 
-        var importable = Assert.Single(preview.ImportedStudents);
+        var importable = Assert.Single(preview.ImportedStudents.Items);
         Assert.Equal("SE160001", importable.StudentCode);
         Assert.Equal("Student One", importable.FullName);
         Assert.Equal("Monitor One", importable.LecturerName);
 
         // A preview writes nothing.
         Assert.Equal(0, await db.StudentSemesters.CountAsync());
+    }
+
+    [Fact]
+    public async Task PreviewStudentsFromExcelAsync_PagesImportedStudentsAndErrors()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+
+        var semester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            SemesterCode = "FA26",
+            Name = "Fall 2026",
+            StartDate = new DateOnly(2026, 9, 1),
+            EndDate = new DateOnly(2026, 12, 31),
+            Status = SemesterStatus.Active,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+        var monitor = new Staff
+        {
+            Id = Guid.NewGuid(),
+            StaffCode = "MON001",
+            FullName = "Monitor One",
+            Email = "monitor@fpt.edu.vn",
+            Role = UserRole.Monitor,
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+        var students = new[] { "SE160001", "SE160002", "SE160003" }.Select(code => new Student
+        {
+            Id = Guid.NewGuid(),
+            StudentCode = code,
+            FullName = $"Student {code}",
+            Email = $"{code.ToLowerInvariant()}@fpt.edu.vn",
+            Major = "SE",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        }).ToList();
+        db.Semesters.Add(semester);
+        db.Staff.Add(monitor);
+        db.Students.AddRange(students);
+        await db.SaveChangesAsync();
+
+        var semesterRepository = new Mock<ISemesterRepository>();
+        semesterRepository
+            .Setup(r => r.GetByIdAsync(semester.SemesterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(semester);
+        var service = new SemesterService(
+            semesterRepository.Object,
+            new Mock<IExaminationRepository>().Object,
+            new Mock<IPaperSetRepository>().Object,
+            new Mock<IUserRepository>().Object,
+            db,
+            new Mock<IUnitOfWork>().Object,
+            new Mock<ISupabaseStorage>().Object);
+
+        using var stream = BuildWorkbook(
+            ("SE160001", "MON001"),
+            ("SE160002", "MON001"),
+            ("SE160003", "MON001"),
+            ("SE999999", "MON001"),
+            ("SE160001", "MON001"));
+
+        var firstPage = await service.PreviewStudentsFromExcelAsync(
+            semester.SemesterId, stream, paging: new PagedRequest { Page = 1, PageSize = 2 });
+
+        Assert.True(firstPage.IsSuccess, $"{firstPage.ErrorCode}: {firstPage.Error}");
+        Assert.Equal(3, firstPage.Data!.SuccessCount);
+        Assert.Equal(3, firstPage.Data.ImportedStudents.TotalCount);
+        Assert.Equal(2, firstPage.Data.ImportedStudents.Items.Count);
+        Assert.Equal("SE160001", firstPage.Data.ImportedStudents.Items[0].StudentCode);
+        Assert.Equal(2, firstPage.Data.Errors.TotalCount);
+        Assert.Equal(2, firstPage.Data.Errors.Items.Count);
+        Assert.Equal(2, firstPage.Data.ErrorCount);
+
+        using var secondStream = BuildWorkbook(
+            ("SE160001", "MON001"),
+            ("SE160002", "MON001"),
+            ("SE160003", "MON001"),
+            ("SE999999", "MON001"),
+            ("SE160001", "MON001"));
+        var secondPage = await service.PreviewStudentsFromExcelAsync(
+            semester.SemesterId, secondStream, paging: new PagedRequest { Page = 2, PageSize = 2 });
+
+        Assert.True(secondPage.IsSuccess, $"{secondPage.ErrorCode}: {secondPage.Error}");
+        Assert.Equal("SE160003", Assert.Single(secondPage.Data!.ImportedStudents.Items).StudentCode);
+        Assert.Empty(secondPage.Data.Errors.Items);
+        Assert.Equal(2, secondPage.Data.Errors.TotalCount);
     }
 }

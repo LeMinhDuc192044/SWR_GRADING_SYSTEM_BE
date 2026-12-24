@@ -1,4 +1,5 @@
 using Domain.Enums;
+using Application.Common;
 using Application.DTOs.Examinations;
 
 namespace Application.DTOs.Semesters;
@@ -140,8 +141,11 @@ public sealed class StudentSemesterImportResultDto
     public int TotalRows { get; set; }
     public int SuccessCount { get; set; }
     public int FailureCount { get; set; }
-    public List<StudentSemesterImportErrorDto> Errors { get; set; } = [];
-    public List<StudentSemesterDTO> ImportedStudents { get; set; } = [];
+    public int ErrorCount => Errors.TotalCount;
+    /// <summary>Failed rows, paged by the request page and pageSize.</summary>
+    public PagedResult<StudentSemesterImportErrorDto> Errors { get; set; } = new();
+    /// <summary>Students imported (or importable in a preview), paged by the request page and pageSize.</summary>
+    public PagedResult<StudentSemesterDTO> ImportedStudents { get; set; } = new();
 }
 
 public sealed class StudentSemesterImportErrorDto

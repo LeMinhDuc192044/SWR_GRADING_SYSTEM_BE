@@ -147,11 +147,63 @@ public class SemesterService : ISemesterService
 			: Result<SemesterDetailDTO>.Success(await ToDetailDtoAsync(semester, ct));
 	}
 
+	// Students enrolled in the semester (added by hand or imported from Excel) with their monitor.
+	public async Task<Result<PagedResult<StudentSemesterDTO>>> GetStudentsAsync(
+		Guid semesterId,
+		PagedRequest request,
+		string? search = null,
+		CancellationToken ct = default)
+	{
+		if (!await _dbContext.Semesters.AnyAsync(s => s.SemesterId == semesterId, ct))
+			return Result<PagedResult<StudentSemesterDTO>>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
+
+		request ??= new PagedRequest();
+		var query = _dbContext.StudentSemesters.AsNoTracking()
+			.Where(x => x.SemesterId == semesterId && !x.Student.IsDeleted);
+
+		if (!string.IsNullOrWhiteSpace(search))
+		{
+			var term = search.Trim().ToLower();
+			query = query.Where(x =>
+				x.Student.StudentCode.ToLower().Contains(term)
+				|| x.Student.FullName.ToLower().Contains(term)
+				|| x.Staff.StaffCode.ToLower().Contains(term)
+				|| x.Staff.FullName.ToLower().Contains(term));
+		}
+
+		var totalCount = await query.CountAsync(ct);
+		var items = await query
+			.OrderBy(x => x.Student.StudentCode)
+			.Skip((request.Page - 1) * request.PageSize)
+			.Take(request.PageSize)
+			.Select(x => new StudentSemesterDTO
+			{
+				StudentId = x.StudentId,
+				SemesterId = x.SemesterId,
+				StudentCode = x.Student.StudentCode,
+				FullName = x.Student.FullName,
+				LecturerName = x.Staff.FullName,
+				LecturerCode = x.Staff.StaffCode
+			})
+			.ToListAsync(ct);
+
+		return Result<PagedResult<StudentSemesterDTO>>.Success(new PagedResult<StudentSemesterDTO>
+		{
+			Items = items,
+			TotalCount = totalCount,
+			Page = request.Page,
+			PageSize = request.PageSize
+		});
+	}
+
 	public async Task<Result<SemesterDTO>> CreateAsync(CreateSemesterRequest request, CancellationToken ct = default)
 	{
 		var validation = Validate(request.SemesterCode, request.Name, request.StartDate, request.EndDate);
 		if (validation is not null)
 			return Result<SemesterDTO>.Failure(validation, "INVALID_SEMESTER");
+
+		if (request.StartDate < VietnamTime.Today)
+			return Result<SemesterDTO>.Failure("Cannot create a semester with a start date in the past.", "SEMESTER_START_DATE_IN_PAST");
 
 		if (await _repository.IsDateRangeOverlappingAsync(request.StartDate, request.EndDate, ct: ct))
 			return Result<SemesterDTO>.Failure("Semester dates must not overlap another semester.", "SEMESTER_DATE_RANGE_OVERLAP");
@@ -500,16 +552,16 @@ public class SemesterService : ISemesterService
 		return Result<SemesterPurgeResultDto>.Success(result);
 	}
 
-	public async Task<Result<StudentSemesterImportResultDto>> AddStudentsAsync(Guid semesterId, IReadOnlyList<AddStudentToSemesterRequest> requests, CancellationToken ct = default)
+	public async Task<Result<StudentSemesterImportResultDto>> AddStudentsAsync(Guid semesterId, IReadOnlyList<AddStudentToSemesterRequest> requests, CancellationToken ct = default, PagedRequest? paging = null)
 	{
 		var rows = (requests ?? [])
 			.Select((request, index) => (Row: index + 1, Request: request))
 			.ToList();
 
-		return await EnrollAsync(semesterId, rows, ct);
+		return await EnrollAsync(semesterId, rows, ct, paging: paging);
 	}
 
-	public async Task<Result<StudentSemesterImportResultDto>> ImportStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default)
+	public async Task<Result<StudentSemesterImportResultDto>> ImportStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default, PagedRequest? paging = null)
 	{
 		if (await _repository.GetByIdAsync(semesterId, ct) is null)
 			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
@@ -519,14 +571,14 @@ public class SemesterService : ISemesterService
 			return Result<StudentSemesterImportResultDto>.Failure(parsed.Error!, parsed.ErrorCode);
 
 		var result = new StudentSemesterImportResultDto { TotalRows = parsed.Data!.TotalRows };
-		var importResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result);
+		var importResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result, paging: paging);
 		if (!importResult.IsSuccess) return importResult;
 
 		return Result<StudentSemesterImportResultDto>.Success(importResult.Data!);
 	}
 
 	// Dry run: the same parsing and row validation as the import, but nothing is written.
-	public async Task<Result<StudentSemesterImportResultDto>> PreviewStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default)
+	public async Task<Result<StudentSemesterImportResultDto>> PreviewStudentsFromExcelAsync(Guid semesterId, Stream fileStream, CancellationToken ct = default, PagedRequest? paging = null)
 	{
 		if (await _repository.GetByIdAsync(semesterId, ct) is null)
 			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
@@ -536,7 +588,7 @@ public class SemesterService : ISemesterService
 			return Result<StudentSemesterImportResultDto>.Failure(parsed.Error!, parsed.ErrorCode);
 
 		var result = new StudentSemesterImportResultDto { TotalRows = parsed.Data!.TotalRows, IsPreview = true };
-		var previewResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result, preview: true);
+		var previewResult = await EnrollAsync(semesterId, parsed.Data.Rows, ct, result, preview: true, paging: paging);
 		if (!previewResult.IsSuccess) return previewResult;
 
 		return Result<StudentSemesterImportResultDto>.Success(previewResult.Data!);
@@ -587,7 +639,8 @@ public class SemesterService : ISemesterService
 		IReadOnlyList<(int Row, AddStudentToSemesterRequest Request)> rows,
 		CancellationToken ct,
 		StudentSemesterImportResultDto? result = null,
-		bool preview = false)
+		bool preview = false,
+		PagedRequest? paging = null)
 	{
 		if (await _repository.GetByIdAsync(semesterId, ct) is null)
 			return Result<StudentSemesterImportResultDto>.Failure("Semester not found.", "SEMESTER_NOT_FOUND");
@@ -596,6 +649,8 @@ public class SemesterService : ISemesterService
 
 		result ??= new StudentSemesterImportResultDto { TotalRows = rows.Count };
 
+		var errors = new List<StudentSemesterImportErrorDto>();
+		var imported = new List<StudentSemesterDTO>();
 		var seenStudentCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		foreach (var (row, request) in rows)
 		{
@@ -604,37 +659,42 @@ public class SemesterService : ISemesterService
 
 			if (string.IsNullOrWhiteSpace(studentCode))
 			{
-				AddImportError(result, row, studentCode, staffCode, "Student code is required.");
+				AddImportError(result, errors, row, studentCode, staffCode, "Student code is required.");
 				continue;
 			}
 
 			if (string.IsNullOrWhiteSpace(staffCode))
 			{
-				AddImportError(result, row, studentCode, staffCode, "Staff code (monitor) is required.");
+				AddImportError(result, errors, row, studentCode, staffCode, "Staff code (monitor) is required.");
 				continue;
 			}
 
 			if (!seenStudentCodes.Add(studentCode))
 			{
-				AddImportError(result, row, studentCode, staffCode, $"Student code '{studentCode}' appears more than once in the file.");
+				AddImportError(result, errors, row, studentCode, staffCode, $"Student code '{studentCode}' appears more than once in the file.");
 				continue;
 			}
 
-			await ResolveAndEnrollAsync(semesterId, studentCode, staffCode, row, result, ct, preview);
+			await ResolveAndEnrollAsync(semesterId, studentCode, staffCode, row, result, errors, imported, ct, preview);
 		}
 
 		if (!preview)
 			await _unitOfWork.SaveChangesAsync(ct);
+		result.Errors = ToPage(errors, paging);
+		result.ImportedStudents = ToPage(imported, paging);
 		return Result<StudentSemesterImportResultDto>.Success(result);
 	}
 
 	// Existing records only: this links a student to the semester with a monitor, nothing is created.
-	private async Task ResolveAndEnrollAsync(Guid semesterId, string studentCode, string staffCode, int row, StudentSemesterImportResultDto result, CancellationToken ct, bool preview)
+	private async Task ResolveAndEnrollAsync(
+		Guid semesterId, string studentCode, string staffCode, int row,
+		StudentSemesterImportResultDto result, List<StudentSemesterImportErrorDto> errors,
+		List<StudentSemesterDTO> imported, CancellationToken ct, bool preview)
 	{
 		var student = await _dbContext.Students.FirstOrDefaultAsync(s => s.StudentCode == studentCode && !s.IsDeleted, ct);
 		if (student is null)
 		{
-			AddImportError(result, row, studentCode, staffCode, $"Student code '{studentCode}' was not found.");
+			AddImportError(result, errors, row, studentCode, staffCode, $"Student code '{studentCode}' was not found.");
 			return;
 		}
 
@@ -642,13 +702,13 @@ public class SemesterService : ISemesterService
 			s.StaffCode == staffCode && s.Role == UserRole.Monitor && !s.IsDeleted, ct);
 		if (monitor is null)
 		{
-			AddImportError(result, row, studentCode, staffCode, $"Staff code '{staffCode}' was not found as a monitor.");
+			AddImportError(result, errors, row, studentCode, staffCode, $"Staff code '{staffCode}' was not found as a monitor.");
 			return;
 		}
 
 		if (await _dbContext.StudentSemesters.AnyAsync(x => x.StudentId == student.Id && x.SemesterId == semesterId, ct))
 		{
-			AddImportError(result, row, studentCode, staffCode, $"Student code '{studentCode}' is already assigned to this semester.");
+			AddImportError(result, errors, row, studentCode, staffCode, $"Student code '{studentCode}' is already assigned to this semester.");
 			return;
 		}
 
@@ -656,7 +716,7 @@ public class SemesterService : ISemesterService
 		if (!preview)
 			_dbContext.StudentSemesters.Add(new StudentSemester { StudentId = student.Id, SemesterId = semesterId, StaffId = monitor.Id });
 		result.SuccessCount++;
-		result.ImportedStudents.Add(new StudentSemesterDTO
+		imported.Add(new StudentSemesterDTO
 		{
 			StudentId = student.Id,
 			SemesterId = semesterId,
@@ -665,6 +725,18 @@ public class SemesterService : ISemesterService
 			LecturerName = monitor.FullName,
 			LecturerCode = monitor.StaffCode
 		});
+	}
+
+	private static PagedResult<T> ToPage<T>(IReadOnlyList<T> items, PagedRequest? paging)
+	{
+		var request = paging ?? new PagedRequest();
+		return new PagedResult<T>
+		{
+			Items = items.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize).ToList(),
+			TotalCount = items.Count,
+			Page = request.Page,
+			PageSize = request.PageSize
+		};
 	}
 
 	public byte[] GenerateStudentImportTemplate()
@@ -705,10 +777,12 @@ public class SemesterService : ISemesterService
 		return map;
 	}
 
-	private static void AddImportError(StudentSemesterImportResultDto result, int row, string? studentCode, string? staffCode, string reason)
+	private static void AddImportError(
+		StudentSemesterImportResultDto result, List<StudentSemesterImportErrorDto> errors,
+		int row, string? studentCode, string? staffCode, string reason)
 	{
 		result.FailureCount++;
-		result.Errors.Add(new StudentSemesterImportErrorDto { RowIndex = row, StudentCode = studentCode, StaffCode = staffCode, Reason = reason });
+		errors.Add(new StudentSemesterImportErrorDto { RowIndex = row, StudentCode = studentCode, StaffCode = staffCode, Reason = reason });
 	}
 
 	private Task<SemesterDetailDTO> ToDetailDtoAsync(Semester semester, CancellationToken ct)

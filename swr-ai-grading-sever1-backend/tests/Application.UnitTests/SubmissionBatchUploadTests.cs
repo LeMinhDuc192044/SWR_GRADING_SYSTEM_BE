@@ -139,7 +139,7 @@ public class SubmissionBatchUploadTests
             StartTime = new TimeOnly(8, 0),
             CreatedDay = DateTime.UtcNow,
             UpdatedDay = DateTime.UtcNow,
-            Status = ExaminationSessionStatus.STARTED,
+            Status = ExaminationSessionStatus.ENDED,
             SemesterId = semester.SemesterId,
             ExaminationId = exam.ExaminationId,
             PaperSetId = paperSet.PaperSetId
@@ -208,13 +208,16 @@ public class SubmissionBatchUploadTests
         return ms.ToArray();
     }
 
-    [Fact]
-    public async Task UploadSubmissionsAsync_CancelledSession_IsRejected()
+    [Theory]
+    [InlineData(ExaminationSessionStatus.SETUP)]
+    [InlineData(ExaminationSessionStatus.STARTED)]
+    [InlineData(ExaminationSessionStatus.CANCELLED)]
+    public async Task UploadSubmissionsAsync_SessionNotEnded_IsRejected(ExaminationSessionStatus status)
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
         var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
         var session = await db.ExaminationSessions.SingleAsync(s => s.ExaminationSessionId == sessionId);
-        session.Status = ExaminationSessionStatus.CANCELLED;
+        session.Status = status;
         await db.SaveChangesAsync();
         var (storage, gemini, _) = CreateMocks(questionId);
 
@@ -222,7 +225,7 @@ public class SubmissionBatchUploadTests
         var result = await service.UploadSubmissionsAsync([], examinerId, sessionId);
 
         Assert.False(result.IsSuccess);
-        Assert.Equal("EXAMINATION_SESSION_CANCELLED", result.ErrorCode);
+        Assert.Equal("EXAMINATION_SESSION_NOT_ENDED", result.ErrorCode);
         Assert.Empty(await db.StudentSubmissions.ToListAsync());
     }
 

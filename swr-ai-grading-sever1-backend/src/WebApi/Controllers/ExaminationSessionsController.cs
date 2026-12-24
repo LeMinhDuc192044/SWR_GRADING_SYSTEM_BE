@@ -160,7 +160,8 @@ public sealed class ExaminationSessionsController : ControllerBase
     [Authorize(Roles = "Admin,Examiner")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> CreateFromExcel(
-        Guid examinationId, [FromForm] CreateExaminationSessionFromExcelForm form, CancellationToken ct)
+        Guid examinationId, [FromForm] CreateExaminationSessionFromExcelForm form,
+        [FromQuery] PagedRequest paging, CancellationToken ct)
     {
         if (!Path.GetExtension(form.File.FileName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
             return BadRequest(ApiResponse.Failure(400, "Only .xlsx files are supported.", "INVALID_FILE_FORMAT"));
@@ -179,13 +180,24 @@ public sealed class ExaminationSessionsController : ControllerBase
         using var buffer = new MemoryStream();
         await form.File.CopyToAsync(buffer, ct);
 
-        return ResultResponse(await _service.CreateWithStudentExcelAsync(examinationId, request, buffer, ct));
+        var result = await _service.CreateWithStudentExcelAsync(examinationId, request, buffer, ct, paging);
+        // Some rows failed: the session is created with the valid students, but the call reports
+        // the failure with HTTP 400 and keeps every successful and bad row.
+        if (result.IsSuccess && result.Data!.ErrorCount > 0)
+            return BadRequest(ApiResponse.FailureWithData(
+                result.Data,
+                400,
+                "Some rows could not be imported.",
+                "IMPORT_COMPLETED_WITH_ERRORS"));
+
+        return ResultResponse(result);
     }
 
     [HttpPost("import/preview")]
     [Authorize(Roles = "Admin,Examiner")]
     [Consumes("multipart/form-data")]
-    public async Task<IActionResult> PreviewFromExcel(Guid examinationId, IFormFile? file, CancellationToken ct)
+    public async Task<IActionResult> PreviewFromExcel(
+        Guid examinationId, IFormFile? file, [FromQuery] PagedRequest paging, CancellationToken ct)
     {
         if (file is null || file.Length == 0)
             return BadRequest(ApiResponse.Failure(400, "Please select an Excel file.", "FILE_REQUIRED"));
@@ -197,7 +209,16 @@ public sealed class ExaminationSessionsController : ControllerBase
         using var buffer = new MemoryStream();
         await file.CopyToAsync(buffer, ct);
 
-        return ResultResponse(await _service.PreviewWithStudentExcelAsync(examinationId, buffer, ct));
+        var preview = await _service.PreviewWithStudentExcelAsync(examinationId, buffer, ct, paging);
+        // Some rows would fail: report the error with HTTP 400, but keep every successful and bad row.
+        if (preview.IsSuccess && preview.Data!.ErrorCount > 0)
+            return BadRequest(ApiResponse.FailureWithData(
+                preview.Data,
+                400,
+                "Some rows could not be imported.",
+                "IMPORT_COMPLETED_WITH_ERRORS"));
+
+        return ResultResponse(preview);
     }
 
     private IActionResult ResultResponse<T>(Application.Common.Result<T> result)

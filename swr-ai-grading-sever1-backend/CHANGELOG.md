@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-24
+- Submissions: `POST /api/submissions/upload` chỉ cho phép upload khi examination session có trạng thái `ENDED` (mã lỗi `EXAMINATION_SESSION_NOT_ENDED`)
+- Examinations: `POST /api/examinations/{examinationId}/sessions/import` và `POST /api/examinations/{examinationId}/sessions/import/preview` trả về danh sách sinh viên thành công (`students`) và danh sách lỗi có `studentCode` (`errors`), hỗ trợ phân trang bằng query `page`, `pageSize`
+- Examinations: `POST /api/examinations/{examinationId}/sessions/import` chỉ nhận sinh viên chưa có examination session trong cùng kỳ thi; sinh viên đã có sẽ bị bỏ qua và báo lỗi từng dòng
+- Examinations: khi chọn paper set cho examination session thì PaperSetStatus được đổi thành `Used`; paper set đã dùng vẫn có thể được chọn lại cho session hoặc kỳ thi khác
+- ExaminationSessions: `examinationCode` phải là duy nhất trên tất cả examination session khi tạo và cập nhật, so sánh không phân biệt hoa thường và bỏ khoảng trắng hai đầu (mã lỗi `EXAMINATION_CODE_DUPLICATE`)
+- PaperSets: `POST /api/paper-sets` và `POST /api/paper-sets/{id}/files` chỉ cho phép upload khi kỳ thi của paper set có trạng thái `Ongoing` (mã lỗi `EXAMINATION_NOT_ONGOING`)
+- Examinations: `POST /api/examinations` từ chối tạo kỳ thi có ngày bắt đầu hoặc ngày kết thúc ngoài khoảng ngày của học kỳ (mã lỗi `EXAMINATION_DATE_OUT_OF_SEMESTER`)
+- Examinations: `PUT /api/examinations/{id}` từ chối cập nhật khi ngày bắt đầu không nhỏ hơn ngày kết thúc (mã lỗi `INVALID_EXAMINATION`)
+- Examinations: `PUT /api/examinations/{id}` từ chối cập nhật khi ngày bắt đầu hoặc ngày kết thúc ngoài khoảng ngày của học kỳ (mã lỗi `EXAMINATION_DATE_OUT_OF_SEMESTER`)
+- Semesters: `POST /api/semesters` từ chối tạo học kỳ có ngày bắt đầu trong quá khứ (mã lỗi `SEMESTER_START_DATE_IN_PAST`)
+- Semesters: thêm API `GET /api/semesters/{id}/students` lấy danh sách sinh viên và monitor của học kỳ, có phân trang (`page`, `pageSize`) và tìm kiếm (`search`)
+- Semesters: `POST /api/semesters/{id}/students/import-excel`, `POST /api/semesters/{id}/students/import-excel/preview` và `POST /api/semesters/{id}/students` trả về `importedStudents` và `errors` dạng phân trang (`page`, `pageSize`)
+- Semesters: `POST /api/semesters/{id}/students/import-excel` và `.../import-excel/preview` trả về HTTP 400 (mã lỗi `IMPORT_COMPLETED_WITH_ERRORS`) kèm danh sách sinh viên thành công và danh sách lỗi có `studentCode`, `staffCode`, `reason` khi có ít nhất một dòng lỗi
+- Examinations: `POST /api/examinations/{examinationId}/sessions/import` và `.../import/preview` trả về HTTP 400 (mã lỗi `IMPORT_COMPLETED_WITH_ERRORS`) kèm danh sách sinh viên thành công và danh sách lỗi có `studentCode`, `message` khi có ít nhất một dòng lỗi
+
 ## 2026-12-23
 - FailingRubrics: thêm trường ExaminationId (entity + DTO), API `PUT /api/failing-rubrics/{id}/examination` để cập nhật examinationId
 - FailingRubrics: thêm API `POST /api/failing-rubrics/preview` xem trước file upload, không ghi DB

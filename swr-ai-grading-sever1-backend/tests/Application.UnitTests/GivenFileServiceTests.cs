@@ -60,7 +60,13 @@ public class GivenFileServiceTests
         db.GivenFiles.AddRange(oldFile, current);
         await db.SaveChangesAsync();
 
-        var semester = new Semester { SemesterId = Guid.NewGuid(), Status = SemesterStatus.Active };
+        var semester = new Semester
+        {
+            SemesterId = Guid.NewGuid(),
+            Status = SemesterStatus.Active,
+            StartDate = VietnamTime.Today,
+            EndDate = VietnamTime.Today.AddDays(60)
+        };
         var semesters = new Mock<ISemesterRepository>();
         semesters.Setup(r => r.GetByIdAsync(semester.SemesterId, It.IsAny<CancellationToken>())).ReturnsAsync(semester);
         var examinations = new Mock<IExaminationRepository>();

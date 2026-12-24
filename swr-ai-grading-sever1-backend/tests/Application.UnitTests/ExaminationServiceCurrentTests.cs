@@ -20,7 +20,14 @@ public class ExaminationServiceCurrentTests
     public ExaminationServiceCurrentTests()
     {
         _semesters.Setup(s => s.GetByIdAsync(_semesterId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Semester { SemesterId = _semesterId, SemesterCode = "FA26", Name = "Fall 2026" });
+            .ReturnsAsync(new Semester
+            {
+                SemesterId = _semesterId,
+                SemesterCode = "FA26",
+                Name = "Fall 2026",
+                StartDate = new DateOnly(2026, 9, 1),
+                EndDate = new DateOnly(2026, 12, 31)
+            });
         _paperSets.Setup(p => p.FindAsync(It.IsAny<Expression<Func<PaperSet, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PaperSet>());
     }
@@ -126,5 +133,131 @@ public class ExaminationServiceCurrentTests
 
         Assert.Equal("INVALID_EXAMINATION", result.ErrorCode);
         VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task CreateAsync_StartDateBeforeSemesterStart_ReturnsOutOfSemester()
+    {
+        var request = Request();
+        request.StartDate = new DateOnly(2026, 8, 31);
+
+        var result = await CreateService().CreateAsync(request);
+
+        Assert.Equal("EXAMINATION_DATE_OUT_OF_SEMESTER", result.ErrorCode);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task CreateAsync_EndDateAfterSemesterEnd_ReturnsOutOfSemester()
+    {
+        var request = Request();
+        request.EndDate = new DateOnly(2027, 1, 1);
+
+        var result = await CreateService().CreateAsync(request);
+
+        Assert.Equal("EXAMINATION_DATE_OUT_OF_SEMESTER", result.ErrorCode);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task CreateAsync_DatesOnSemesterBoundaries_Succeeds()
+    {
+        var request = Request();
+        request.StartDate = new DateOnly(2026, 9, 1);
+        request.EndDate = new DateOnly(2026, 12, 31);
+
+        var result = await CreateService().CreateAsync(request);
+
+        Assert.True(result.IsSuccess, result.Error);
+    }
+
+    private ExaminationService CreateUpdateService(Examination examination)
+    {
+        _examinations.Setup(r => r.GetByIdAsync(examination.ExaminationId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(examination);
+        return CreateService();
+    }
+
+    private Examination MakeExamination() => new()
+    {
+        ExaminationId = Guid.NewGuid(),
+        Name = "PE SWR302",
+        ExaminationType = ExaminationType.PE,
+        StartDate = new DateOnly(2026, 10, 15),
+        EndDate = new DateOnly(2026, 10, 20),
+        SemesterId = _semesterId
+    };
+
+    [Theory]
+    [InlineData(20, 20)]
+    [InlineData(21, 20)]
+    public async Task UpdateAsync_StartDateNotBeforeEndDate_ReturnsInvalidExamination(int startDay, int endDay)
+    {
+        var examination = MakeExamination();
+        var result = await CreateUpdateService(examination).UpdateAsync(examination.ExaminationId,
+            new UpdateExaminationRequest
+            {
+                StartDate = new DateOnly(2026, 10, startDay),
+                EndDate = new DateOnly(2026, 10, endDay)
+            });
+
+        Assert.Equal("INVALID_EXAMINATION", result.ErrorCode);
+        Assert.Equal(new DateOnly(2026, 10, 15), examination.StartDate);
+        Assert.Equal(new DateOnly(2026, 10, 20), examination.EndDate);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_StartDateBeforeEndDate_Succeeds()
+    {
+        var examination = MakeExamination();
+        var result = await CreateUpdateService(examination).UpdateAsync(examination.ExaminationId,
+            new UpdateExaminationRequest
+            {
+                StartDate = new DateOnly(2026, 10, 16),
+                EndDate = new DateOnly(2026, 10, 25)
+            });
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(new DateOnly(2026, 10, 16), examination.StartDate);
+        Assert.Equal(new DateOnly(2026, 10, 25), examination.EndDate);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_StartDateBeforeSemesterStart_ReturnsOutOfSemester()
+    {
+        var examination = MakeExamination();
+        var result = await CreateUpdateService(examination).UpdateAsync(examination.ExaminationId,
+            new UpdateExaminationRequest { StartDate = new DateOnly(2026, 8, 31) });
+
+        Assert.Equal("EXAMINATION_DATE_OUT_OF_SEMESTER", result.ErrorCode);
+        Assert.Equal(new DateOnly(2026, 10, 15), examination.StartDate);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_EndDateAfterSemesterEnd_ReturnsOutOfSemester()
+    {
+        var examination = MakeExamination();
+        var result = await CreateUpdateService(examination).UpdateAsync(examination.ExaminationId,
+            new UpdateExaminationRequest { EndDate = new DateOnly(2027, 1, 1) });
+
+        Assert.Equal("EXAMINATION_DATE_OUT_OF_SEMESTER", result.ErrorCode);
+        Assert.Equal(new DateOnly(2026, 10, 20), examination.EndDate);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DatesOnSemesterBoundaries_Succeeds()
+    {
+        var examination = MakeExamination();
+        var result = await CreateUpdateService(examination).UpdateAsync(examination.ExaminationId,
+            new UpdateExaminationRequest
+            {
+                StartDate = new DateOnly(2026, 9, 1),
+                EndDate = new DateOnly(2026, 12, 31)
+            });
+
+        Assert.True(result.IsSuccess, result.Error);
     }
 }

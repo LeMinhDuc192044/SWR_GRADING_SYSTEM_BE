@@ -60,6 +60,10 @@
 
             if (string.IsNullOrWhiteSpace(request.ExaminationCode))
                 return Result<ExaminationSessionDTO>.Failure("Examination code is required.", "INVALID_EXAMINATION_SESSION");
+            var examinationCode = request.ExaminationCode.Trim();
+            if (await IsExaminationCodeTakenAsync(examinationCode, null, ct))
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Examination code '{examinationCode}' already exists.", "EXAMINATION_CODE_DUPLICATE");
             if (!Enum.IsDefined(request.Status))
                 return Result<ExaminationSessionDTO>.Failure("Invalid examination session status.", "INVALID_EXAMINATION_SESSION_STATUS");
             if (request.StartDate < examination.StartDate || request.StartDate > examination.EndDate)
@@ -81,28 +85,11 @@
                 var paperSet = await _db.PaperSets.FirstOrDefaultAsync(p => p.PaperSetId == paperSetId.Value && !p.IsDeleted, ct);
                 if (paperSet is null)
                     return Result<ExaminationSessionDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
-                if (paperSet.ExaminationId != examinationId)
-                    return Result<ExaminationSessionDTO>.Failure("Paper set does not belong to the examination.", "PAPER_SET_EXAMINATION_MISMATCH");
 
-                // A used paper set is locked to the semester of the examination that used it: it cannot
-                // be scheduled into another semester, and not into a semester that is already closed.
-                if (paperSet.Status == PaperSetStatus.Used && paperSet.ExaminationId.HasValue)
-                {
-                    var usedSemesterId = await _db.Examinations
-                        .Where(item => item.ExaminationId == paperSet.ExaminationId.Value)
-                        .Select(item => (Guid?)item.SemesterId)
-                        .FirstOrDefaultAsync(ct);
-                    if (usedSemesterId.HasValue && usedSemesterId.Value != examination.SemesterId)
-                        return Result<ExaminationSessionDTO>.Failure(
-                            "A used paper set cannot be scheduled in an examination session of a different semester.",
-                            "PAPER_SET_SEMESTER_MISMATCH");
-
-                    if (await _db.Semesters.AnyAsync(
-                            item => item.SemesterId == examination.SemesterId && item.Status == SemesterStatus.Closed, ct))
-                        return Result<ExaminationSessionDTO>.Failure(
-                            "A used paper set cannot be scheduled in an examination session of a closed semester.",
-                            "SEMESTER_CLOSED");
-                }
+                // The chosen paper set is marked as used. Another session or examination can still
+                // choose it again, so this status does not lock the paper set.
+                paperSet.Status = PaperSetStatus.Used;
+                paperSet.UpdatedDate = VietnamTime.Now;
             }
 
             
@@ -122,7 +109,7 @@
             var session = new ExaminationSession
             {
                 ExaminationId = examinationId,
-                ExaminationCode = request.ExaminationCode.Trim(),
+                ExaminationCode = examinationCode,
                 StartDate = request.StartDate,
                 StartTime = request.StartTime,
                 Status = request.Status,
@@ -148,7 +135,8 @@
         }
 
         public async Task<Result<ExaminationSessionImportResultDTO>> CreateWithStudentExcelAsync(
-            Guid examinationId, CreateExaminationSessionRequest request, Stream excelStream, CancellationToken ct = default)
+            Guid examinationId, CreateExaminationSessionRequest request, Stream excelStream,
+            CancellationToken ct = default, PagedRequest? paging = null)
         {
             var resolved = await ResolveStudentCodesAsync(examinationId, excelStream, ct);
             if (!resolved.IsSuccess)
@@ -165,14 +153,15 @@
                 Session = created.Data!,
                 TotalRows = resolved.Data.TotalRows,
                 ImportedStudents = resolved.Data.StudentIds.Count,
-                Errors = resolved.Data.Errors.OrderBy(e => e.Row).ToList()
+                Students = ToPage(resolved.Data.Students, paging),
+                Errors = ToPage(resolved.Data.Errors.OrderBy(e => e.Row).ToList(), paging)
             });
         }
 
         // Dry run of the import: reports the students the file would add and every row that would be
         // skipped, without creating the session or writing anything.
         public async Task<Result<ExaminationSessionImportPreviewDTO>> PreviewWithStudentExcelAsync(
-            Guid examinationId, Stream excelStream, CancellationToken ct = default)
+            Guid examinationId, Stream excelStream, CancellationToken ct = default, PagedRequest? paging = null)
         {
             var resolved = await ResolveStudentCodesAsync(examinationId, excelStream, ct);
             if (!resolved.IsSuccess)
@@ -182,9 +171,21 @@
             {
                 ExaminationId = examinationId,
                 TotalRows = resolved.Data!.TotalRows,
-                Students = resolved.Data.Students,
-                Errors = resolved.Data.Errors.OrderBy(e => e.Row).ToList()
+                Students = ToPage(resolved.Data.Students, paging),
+                Errors = ToPage(resolved.Data.Errors.OrderBy(e => e.Row).ToList(), paging)
             });
+        }
+
+        private static PagedResult<T> ToPage<T>(IReadOnlyList<T> items, PagedRequest? paging)
+        {
+            var request = paging ?? new PagedRequest();
+            return new PagedResult<T>
+            {
+                Items = items.Skip((request.Page - 1) * request.PageSize).Take(request.PageSize).ToList(),
+                TotalCount = items.Count,
+                Page = request.Page,
+                PageSize = request.PageSize
+            };
         }
 
         // Reads the student codes and resolves them against the database; shared by the import and its preview.
@@ -241,7 +242,9 @@
                     s.Id,
                     s.StudentCode,
                     s.FullName,
-                    IsEnrolled = _db.StudentSemesters.Any(x => x.StudentId == s.Id && x.SemesterId == semesterId.Value)
+                    IsEnrolled = _db.StudentSemesters.Any(x => x.StudentId == s.Id && x.SemesterId == semesterId.Value),
+                    HasSessionInExamination = _db.StudentExaminationSessions.Any(a =>
+                        a.StudentId == s.Id && a.ExaminationSession.ExaminationId == examinationId)
                 })
                 .ToListAsync(ct);
             var byCode = found
@@ -268,6 +271,15 @@
                         Row = row.RowNumber,
                         StudentCode = row.Code,
                         Message = $"Student code '{row.Code}' is not enrolled in the semester of this examination; ignored."
+                    });
+                }
+                else if (student.HasSessionInExamination)
+                {
+                    errors.Add(new StudentImportErrorDTO
+                    {
+                        Row = row.RowNumber,
+                        StudentCode = row.Code,
+                        Message = $"Student code '{row.Code}' already has an examination session in this examination; ignored."
                     });
                 }
                 else
@@ -302,6 +314,9 @@
             var code = request.ExaminationCode?.Trim();
             if (code is not null && string.IsNullOrWhiteSpace(code))
                 return Result<ExaminationSessionDTO>.Failure("Examination code is required.", "INVALID_EXAMINATION_SESSION");
+            if (!string.IsNullOrWhiteSpace(code) && await IsExaminationCodeTakenAsync(code, sessionId, ct))
+                return Result<ExaminationSessionDTO>.Failure(
+                    $"Examination code '{code}' already exists.", "EXAMINATION_CODE_DUPLICATE");
 
             var startDate = request.StartDate ?? session.StartDate;
             if (startDate < examination.StartDate || startDate > examination.EndDate)
@@ -341,8 +356,10 @@
                     var paperSet = await _db.PaperSets.FirstOrDefaultAsync(p => p.PaperSetId == paperSetId.Value && !p.IsDeleted, ct);
                     if (paperSet is null)
                         return Result<ExaminationSessionDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
-                    if (paperSet.ExaminationId != examinationId)
-                        return Result<ExaminationSessionDTO>.Failure("Paper set does not belong to the examination.", "PAPER_SET_EXAMINATION_MISMATCH");
+
+                    // The chosen paper set is marked as used and can still be chosen by other sessions.
+                    paperSet.Status = PaperSetStatus.Used;
+                    paperSet.UpdatedDate = VietnamTime.Now;
                 }
                 session.PaperSetId = paperSetId;
             }
@@ -382,6 +399,22 @@
             _db.ExaminationSessions.Remove(session);
             await _unitOfWork.SaveChangesAsync(ct);
             return Result.Success();
+        }
+
+        // A session code is unique across all sessions. The check ignores case and surrounding
+        // spaces on both sides, so old rows with padding cannot be duplicated.
+        private Task<bool> IsExaminationCodeTakenAsync(string code, Guid? excludeSessionId, CancellationToken ct)
+        {
+            var normalized = code.Trim().ToLower();
+            var query = _db.ExaminationSessions
+                .Where(s => s.ExaminationCode.Trim().ToLower() == normalized);
+            if (excludeSessionId.HasValue)
+            {
+                var excluded = excludeSessionId.Value;
+                query = query.Where(s => s.ExaminationSessionId != excluded);
+            }
+
+            return query.AnyAsync(ct);
         }
 
         // The session belongs to the examination's semester, so a student can only attend it while
