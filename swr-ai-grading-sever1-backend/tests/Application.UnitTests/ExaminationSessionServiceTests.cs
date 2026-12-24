@@ -359,9 +359,11 @@ public class ExaminationSessionServiceTests
 
         Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
         Assert.Equal(1, result.Data!.ImportedStudents);
-        var error = Assert.Single(result.Data.Errors);
+        var error = Assert.Single(result.Data.Errors.Items);
         Assert.Equal(3, error.Row);
+        Assert.Equal("SE180002", error.StudentCode);
         Assert.Contains("not enrolled in the semester", error.Message);
+        Assert.Equal("SE180001", Assert.Single(result.Data.Students.Items).StudentCode);
     }
 
     [Fact]
@@ -384,15 +386,15 @@ public class ExaminationSessionServiceTests
         Assert.Equal(examinationId, preview.ExaminationId);
         Assert.Equal(3, preview.TotalRows);
 
-        var student = Assert.Single(preview.Students);
+        var student = Assert.Single(preview.Students.Items);
         Assert.Equal(2, student.Row);
         Assert.Equal("SE180001", student.StudentCode);
         Assert.Equal("Student SE180001", student.FullName);
 
         Assert.Equal(2, preview.ErrorCount);
         Assert.Equal(1, preview.ValidStudentCount);
-        Assert.Contains(preview.Errors, e => e.Row == 3 && e.Message.Contains("not enrolled"));
-        Assert.Contains(preview.Errors, e => e.Row == 4 && e.Message.Contains("Duplicate"));
+        Assert.Contains(preview.Errors.Items, e => e.Row == 3 && e.Message.Contains("not enrolled"));
+        Assert.Contains(preview.Errors.Items, e => e.Row == 4 && e.Message.Contains("Duplicate"));
 
         // A preview writes nothing.
         Assert.Equal(0, await db.ExaminationSessions.CountAsync());
@@ -564,6 +566,240 @@ public class ExaminationSessionServiceTests
             .ToListAsync();
         Assert.Equal(2, roster.Count);
         Assert.Contains(newStudent.Id, roster);
+    }
+
+    [Fact]
+    public async Task CreateAsync_DuplicateExaminationCode_ReturnsDuplicateCode()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+
+        var result = await CreateService(db)
+            .CreateAsync(examinationId, SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0), "room_101"));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_CODE_DUPLICATE", result.ErrorCode);
+        Assert.Equal(1, await db.ExaminationSessions.CountAsync());
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DuplicateExaminationCode_ReturnsDuplicateCode()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var service = CreateService(db);
+        var created = await service.CreateAsync(
+            examinationId, SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0)));
+        Assert.True(created.IsSuccess, $"{created.ErrorCode}: {created.Error}");
+
+        var result = await service.UpdateAsync(
+            examinationId,
+            created.Data!.ExaminationSessionId,
+            new UpdateExaminationSessionRequest { ExaminationCode = "ROOM_101" });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_CODE_DUPLICATE", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DuplicateCodeInAnotherExaminationWithPaddingOrCase_ReturnsDuplicateCode()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var otherExaminationId = await SeedExaminationAsync(db, "FA27", "SWR RE", withFirstSession: false);
+        var service = CreateService(db);
+        var other = await service.CreateAsync(
+            otherExaminationId, SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0), "ROOM_201"));
+        Assert.True(other.IsSuccess, $"{other.ErrorCode}: {other.Error}");
+        var created = await service.CreateAsync(
+            examinationId, SessionRequest(new DateOnly(2026, 11, 4), new TimeOnly(8, 0)));
+        Assert.True(created.IsSuccess, $"{created.ErrorCode}: {created.Error}");
+
+        var result = await service.UpdateAsync(
+            examinationId,
+            created.Data!.ExaminationSessionId,
+            new UpdateExaminationSessionRequest { ExaminationCode = "  room_201 " });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_CODE_DUPLICATE", result.ErrorCode);
+        var stored = await db.ExaminationSessions
+            .SingleAsync(s => s.ExaminationSessionId == created.Data.ExaminationSessionId);
+        Assert.Equal("ROOM_102", stored.ExaminationCode);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_DuplicateOfStoredCodeWithTrailingSpace_ReturnsDuplicateCode()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        db.ExaminationSessions.Add(new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            ExaminationCode = "ROOM_301 ",
+            StartDate = new DateOnly(2026, 11, 4),
+            StartTime = new TimeOnly(8, 0),
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow,
+            Status = ExaminationSessionStatus.SETUP,
+            SemesterId = await db.Examinations
+                .Where(e => e.ExaminationId == examinationId)
+                .Select(e => e.SemesterId)
+                .SingleAsync(),
+            ExaminationId = examinationId
+        });
+        await db.SaveChangesAsync();
+        var service = CreateService(db);
+        var created = await service.CreateAsync(
+            examinationId, SessionRequest(new DateOnly(2026, 11, 5), new TimeOnly(8, 0)));
+        Assert.True(created.IsSuccess, $"{created.ErrorCode}: {created.Error}");
+
+        var result = await service.UpdateAsync(
+            examinationId,
+            created.Data!.ExaminationSessionId,
+            new UpdateExaminationSessionRequest { ExaminationCode = "room_301" });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("EXAMINATION_CODE_DUPLICATE", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_OwnCodeWithDifferentCaseAndPadding_IsAllowedAndTrimmed()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var service = CreateService(db);
+        var created = await service.CreateAsync(
+            examinationId, SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0)));
+        Assert.True(created.IsSuccess, $"{created.ErrorCode}: {created.Error}");
+
+        var result = await service.UpdateAsync(
+            examinationId,
+            created.Data!.ExaminationSessionId,
+            new UpdateExaminationSessionRequest { ExaminationCode = "  Room_102 " });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal("Room_102", result.Data!.ExaminationCode);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WithPaperSet_MarksPaperSetAsUsedAndCanBeReused()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var otherExaminationId = await SeedExaminationAsync(db, "FA27", "SWR RE", withFirstSession: false);
+        var paperSet = new PaperSet
+        {
+            PaperSetId = Guid.NewGuid(),
+            PaperSetCode = "PS000001",
+            Description = "SWR PE",
+            TotalQuestions = 1,
+            FileType = PaperSetFileType.Question,
+            Status = PaperSetStatus.Ready,
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+        db.PaperSets.Add(paperSet);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db);
+        var first = SessionRequest(new DateOnly(2026, 11, 3), new TimeOnly(8, 0));
+        first.PaperSetId = paperSet.PaperSetId;
+        var firstResult = await service.CreateAsync(examinationId, first);
+
+        Assert.True(firstResult.IsSuccess, $"{firstResult.ErrorCode}: {firstResult.Error}");
+        Assert.Equal(PaperSetStatus.Used, paperSet.Status);
+
+        // Another examination can choose the same paper set again.
+        var second = SessionRequest(new DateOnly(2026, 11, 4), new TimeOnly(8, 0), "ROOM_202");
+        second.PaperSetId = paperSet.PaperSetId;
+        var secondResult = await service.CreateAsync(otherExaminationId, second);
+
+        Assert.True(secondResult.IsSuccess, $"{secondResult.ErrorCode}: {secondResult.Error}");
+        Assert.Equal(paperSet.PaperSetId, secondResult.Data!.PaperSetId);
+        Assert.Equal(PaperSetStatus.Used, paperSet.Status);
+    }
+
+    [Fact]
+    public async Task CreateWithStudentExcelAsync_SkipsStudentAlreadyInSessionOfExamination()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        var (enrolledId, _) = await SeedStudentsAsync(db, examinationId);
+        var sessionId = await db.ExaminationSessions.Select(s => s.ExaminationSessionId).SingleAsync();
+        var semesterId = await db.Examinations
+            .Where(e => e.ExaminationId == examinationId)
+            .Select(e => e.SemesterId)
+            .SingleAsync();
+
+        // This student already has a session in the same examination.
+        db.StudentExaminationSessions.Add(new StudentExaminationSession
+        {
+            StudentId = enrolledId,
+            ExaminationSessionId = sessionId
+        });
+        var otherStudent = CreateStudent("SE180005");
+        db.Students.Add(otherStudent);
+        db.StudentSemesters.Add(new StudentSemester
+        {
+            StudentId = otherStudent.Id,
+            SemesterId = semesterId,
+            StaffId = Guid.NewGuid()
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db,
+        [
+            new StudentCodeRow(2, "SE180001"),
+            new StudentCodeRow(3, "SE180005")
+        ]);
+
+        var result = await service.CreateWithStudentExcelAsync(
+            examinationId,
+            SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(10, 0)),
+            new MemoryStream());
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        Assert.Equal(1, result.Data!.ImportedStudents);
+        var error = Assert.Single(result.Data.Errors.Items);
+        Assert.Equal(2, error.Row);
+        Assert.Equal("SE180001", error.StudentCode);
+        Assert.Contains("already has an examination session in this examination", error.Message);
+        Assert.Contains(otherStudent.Id, result.Data.Session.StudentIds);
+        Assert.DoesNotContain(enrolledId, result.Data.Session.StudentIds);
+    }
+
+    [Fact]
+    public async Task CreateWithStudentExcelAsync_PagesStudentsAndErrors()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        await SeedStudentsAsync(db, examinationId);
+
+        var service = CreateService(db,
+        [
+            new StudentCodeRow(2, "SE180001"),
+            new StudentCodeRow(3, "SE180002"),
+            new StudentCodeRow(4, "SE999998"),
+            new StudentCodeRow(5, "SE999999"),
+            new StudentCodeRow(6, "SE999997")
+        ]);
+
+        var result = await service.CreateWithStudentExcelAsync(
+            examinationId,
+            SessionRequest(new DateOnly(2026, 11, 2), new TimeOnly(10, 0)),
+            new MemoryStream(),
+            paging: new Application.Common.PagedRequest { Page = 2, PageSize = 2 });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorCode}: {result.Error}");
+        var data = result.Data!;
+        Assert.Equal(1, data.Students.TotalCount);
+        Assert.Empty(data.Students.Items);
+        Assert.Equal(4, data.Errors.TotalCount);
+        Assert.Equal(2, data.Errors.Page);
+        Assert.Equal(2, data.Errors.PageSize);
+        Assert.Equal(2, data.Errors.Items.Count);
+        Assert.Equal(5, data.Errors.Items[0].Row);
+        Assert.Equal("SE999999", data.Errors.Items[0].StudentCode);
     }
 
     [Fact]

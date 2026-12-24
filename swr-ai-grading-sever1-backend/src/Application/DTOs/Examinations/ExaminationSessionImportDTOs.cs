@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Application.Common;
 using Microsoft.AspNetCore.Http;
 using Domain.Enums;
 
@@ -10,8 +11,11 @@ public sealed class ExaminationSessionImportResultDTO
     public ExaminationSessionDTO Session { get; set; } = null!;
     public int TotalRows { get; set; }
     public int ImportedStudents { get; set; }
-    public int ErrorCount => Errors.Count;
-    public IReadOnlyList<StudentImportErrorDTO> Errors { get; set; } = [];
+    public int ErrorCount => Errors.TotalCount;
+    /// <summary>Students imported in the session, paged by the request page and pageSize.</summary>
+    public PagedResult<ExaminationSessionImportStudentDTO> Students { get; set; } = new();
+    /// <summary>Rows that failed with the student code and message, paged by the request page and pageSize.</summary>
+    public PagedResult<StudentImportErrorDTO> Errors { get; set; } = new();
 }
 
 public sealed class StudentImportErrorDTO
@@ -39,10 +43,12 @@ public sealed class ExaminationSessionImportPreviewDTO
 {
     public Guid ExaminationId { get; set; }
     public int TotalRows { get; set; }
-    public int ValidStudentCount => Students.Count;
-    public int ErrorCount => Errors.Count;
-    public IReadOnlyList<ExaminationSessionImportStudentDTO> Students { get; set; } = [];
-    public IReadOnlyList<StudentImportErrorDTO> Errors { get; set; } = [];
+    public int ValidStudentCount => Students.TotalCount;
+    public int ErrorCount => Errors.TotalCount;
+    /// <summary>Students that can be imported, paged by the request page and pageSize.</summary>
+    public PagedResult<ExaminationSessionImportStudentDTO> Students { get; set; } = new();
+    /// <summary>Rows that failed with the student code and message, paged by the request page and pageSize.</summary>
+    public PagedResult<StudentImportErrorDTO> Errors { get; set; } = new();
 }
 
 public sealed class ExaminationSessionImportStudentDTO

@@ -124,6 +124,73 @@ public class PaperSetServiceCurrentTests
         VerifyNothingSaved();
     }
 
+    private Guid SetupExamination(ExaminationStatus status)
+    {
+        var examination = new Examination
+        {
+            ExaminationId = Guid.NewGuid(),
+            Name = "PE SWR302",
+            Status = status
+        };
+        _examinations.Setup(e => e.GetByIdAsync(examination.ExaminationId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(examination);
+        return examination.ExaminationId;
+    }
+
+    [Theory]
+    [InlineData(ExaminationStatus.Draft)]
+    [InlineData(ExaminationStatus.Closed)]
+    [InlineData(ExaminationStatus.Completed)]
+    [InlineData(ExaminationStatus.Cancelled)]
+    public async Task CreateAsync_ExaminationNotOngoing_ReturnsNotOngoing(ExaminationStatus status)
+    {
+        var examinationId = SetupExamination(status);
+
+        var result = await CreateService().CreateAsync(
+            "Midterm", examinationId, Questions(point: 10m), [File("paper.docx")], Guid.NewGuid());
+
+        Assert.Equal("EXAMINATION_NOT_ONGOING", result.ErrorCode);
+        VerifyNothingSaved();
+    }
+
+    [Fact]
+    public async Task CreateAsync_OngoingExamination_Succeeds()
+    {
+        var examinationId = SetupExamination(ExaminationStatus.Ongoing);
+        _repository.Setup(r => r.AddAsync(It.IsAny<PaperSet>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _storage.Setup(s => s.GetMetadataAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SupabaseFileMetadata
+            {
+                FileName = "paper.docx",
+                ContentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                FileSize = 100
+            });
+
+        var result = await CreateService().CreateAsync(
+            "Midterm", examinationId, Questions(point: 10m), [File("paper.docx")], Guid.NewGuid());
+
+        Assert.True(result.IsSuccess, result.Error);
+    }
+
+    [Theory]
+    [InlineData(ExaminationStatus.Draft)]
+    [InlineData(ExaminationStatus.Closed)]
+    public async Task AddFilesAsync_ExaminationNotOngoing_ReturnsNotOngoing(ExaminationStatus status)
+    {
+        var paperSet = ExistingPaperSet();
+        paperSet.ExaminationId = Guid.NewGuid();
+        _examinations.Setup(e => e.GetByIdAsync(paperSet.ExaminationId.Value, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Examination { ExaminationId = paperSet.ExaminationId.Value, Status = status });
+
+        var result = await CreateService().AddFilesAsync(paperSet.PaperSetId, [File("paper.docx")]);
+
+        Assert.Equal("EXAMINATION_NOT_ONGOING", result.ErrorCode);
+        VerifyNothingSaved();
+    }
+
     [Fact]
     public async Task UpdateAsync_ValidRequest_UpdatesPaperSetAndSaves()
     {

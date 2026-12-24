@@ -602,6 +602,11 @@ public sealed class PaperSetService : IPaperSetService
         if (material is null) return Result<PaperSetMetadataDTO>.Failure("Paper set not found.", "PAPER_SET_NOT_FOUND");
         if (files.Count == 0) return Result<PaperSetMetadataDTO>.Failure("At least one file is required.", "FILES_REQUIRED");
 
+        // Files are added only while the linked examination is ongoing.
+        var examinationValidation = await ValidateExaminationAsync(material.ExaminationId, ct);
+        if (!examinationValidation.IsSuccess)
+            return Result<PaperSetMetadataDTO>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
+
         // A new rubric must agree with the questions it belongs to: the criteria of every
         // question have to add up to exactly that question's point, so validate before uploading.
         var rubricFile = files.FirstOrDefault(file => file.FileType == PaperSetFileType.AnswerRubric);
@@ -846,11 +851,11 @@ public sealed class PaperSetService : IPaperSetService
         if (examination is null)
             return Result.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
 
-        // Closed, completed and cancelled examinations are finished, so they accept no new paper set.
-        return examination.Status is ExaminationStatus.Closed or ExaminationStatus.Completed or ExaminationStatus.Cancelled
+        // A paper set is uploaded only while the examination is ongoing.
+        return examination.Status != ExaminationStatus.Ongoing
             ? Result.Failure(
-                $"Cannot create a paper set for an examination that is {examination.Status}.",
-                "EXAMINATION_NOT_OPEN")
+                $"Cannot upload a paper set for an examination that is {examination.Status}. The examination must be Ongoing.",
+                "EXAMINATION_NOT_ONGOING")
             : Result.Success();
     }
 
