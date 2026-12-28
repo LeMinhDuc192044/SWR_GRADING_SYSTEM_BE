@@ -6,7 +6,7 @@ namespace Application.Interfaces;
 public interface ISubmissionGradingService
 {
     Task<Result<SubmissionGradingOverviewDTO>> GetHistoriesAsync(
-        Guid submissionId, CancellationToken ct = default);
+        Guid submissionId, Guid currentUserId, bool viewAllHistories, CancellationToken ct = default);
 
     Task<Result<SubmissionGradingOverviewDTO>> GetOfficialHistoriesAsync(
         Guid submissionId, Guid currentUserId, CancellationToken ct = default);

@@ -1,7 +1,14 @@
 # Changelog
 
+## 2026-12-28
+- Grading: `POST /api/submissions/{submissionId}/grading/{historyId}/finalize` không còn đổi các lịch sử `OFFICIAL` cũ sang `DRAFT`; chỉ lịch sử được chốt chuyển sang `OFFICIAL`
+- Reports: `GET /api/manager/reports/official-submissions` trả về tất cả lịch sử chấm có trạng thái `OFFICIAL`, không phân biệt `EvaluationType` (AI, Lecturer, ReGrade); mỗi dòng là một lịch sử OFFICIAL
+- Applications: `PUT /api/applications/{id}/status` khi duyệt đơn (`APPROVED`) không còn đổi toàn bộ lịch sử chấm của bài nộp sang `DRAFT`; lịch sử giữ nguyên trạng thái, chỉ bài chấm chính thức được đổi loại sang `ReGrade`
+- GradingSessions: `POST /api/sessions/{examinationSessionId}/grading-sessions` với `GradingSessionType = ReGrade` chỉ lấy các bài nộp có đơn phúc khảo ở trạng thái `APPROVED`
+
 ## 2026-12-24
 - Submissions: `POST /api/submissions/upload` chỉ cho phép upload khi examination session có trạng thái `ENDED` (mã lỗi `EXAMINATION_SESSION_NOT_ENDED`)
+- Submissions: `GET /api/submissions/{submissionId}/grading` chỉ trả về lịch sử chấm của monitor đang đăng nhập; Manager/Admin/Examiner xem được toàn bộ lịch sử chấm của bài nộp
 - Examinations: `POST /api/examinations/{examinationId}/sessions/import` và `POST /api/examinations/{examinationId}/sessions/import/preview` trả về danh sách sinh viên thành công (`students`) và danh sách lỗi có `studentCode` (`errors`), hỗ trợ phân trang bằng query `page`, `pageSize`
 - Examinations: `POST /api/examinations/{examinationId}/sessions/import` chỉ nhận sinh viên chưa có examination session trong cùng kỳ thi; sinh viên đã có sẽ bị bỏ qua và báo lỗi từng dòng
 - Examinations: khi chọn paper set cho examination session thì PaperSetStatus được đổi thành `Used`; paper set đã dùng vẫn có thể được chọn lại cho session hoặc kỳ thi khác

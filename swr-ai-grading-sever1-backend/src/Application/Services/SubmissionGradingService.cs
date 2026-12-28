@@ -50,7 +50,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
 
     // ---------------------------------------------------------------- list
     public async Task<Result<SubmissionGradingOverviewDTO>> GetHistoriesAsync(
-        Guid submissionId, CancellationToken ct = default)
+        Guid submissionId, Guid currentUserId, bool viewAllHistories, CancellationToken ct = default)
     {
         if (!await SubmissionExistsAsync(submissionId, ct))
             return Result<SubmissionGradingOverviewDTO>.Failure("Submission not found.", "SUBMISSION_NOT_FOUND");
@@ -63,7 +63,13 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
 
         var assignments = await LoadAssignmentsAsync(submissionId, ct);
 
-        // Reading histories is open to any signed-in monitor: no blind-regrade filtering here.
+        // A manager sees every grading history of the submission. A monitor sees only the histories
+        // of their own assignment: the assignment that was active when each history was created.
+        if (!viewAllHistories)
+            histories = histories
+                .Where(h => ResolveGraderAssignment(assignments, h.CreatedAt)?.StaffId == currentUserId)
+                .ToList();
+
         return Result<SubmissionGradingOverviewDTO>.Success(new SubmissionGradingOverviewDTO
         {
             SubmissionId = submissionId,
@@ -573,29 +579,13 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             if (history.TotalScore is null or > MaxTotalScore)
                 return Fail($"Total score must be set and at most {MaxTotalScore}.", "INVALID_TOTAL_SCORE");
 
-            // Resolved before the previous official results are demoted: publishing an official result
-            // is what opens the next grading round.
+            // Publishing an official result opens the next grading round. Older OFFICIAL histories
+            // keep their OFFICIAL status; only the new history is made official.
             var gradingRound = await ResolveNextOfficialRoundAsync(submissionId, historyId, ct);
 
             await using var tx = await _db.BeginTransactionAsync(ct);
             try
             {
-                // Demote any existing official history for this submission to DRAFT
-                var previousOfficials = await _db.SubmissionGradingHistories
-                    .Where(h => h.SubmissionId == submissionId && h.HistoryId != historyId && h.Status == SubmissionGradingHistoryStatus.OFFICIAL)
-                    .ToListAsync(ct);
-                foreach (var prev in previousOfficials)
-                {
-                    prev.Status = SubmissionGradingHistoryStatus.DRAFT;
-                }
-
-                // Save demotions first so database unique constraints (e.g. only one official status)
-                // are not violated when updating the new official history.
-                if (previousOfficials.Count > 0)
-                {
-                    await _unitOfWork.SaveChangesAsync(ct);
-                }
-
                 history.GradingRound = gradingRound;
                 history.Status = SubmissionGradingHistoryStatus.OFFICIAL;
 
@@ -984,14 +974,17 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .OrderBy(a => a.AssignedDate)
             .ToListAsync(ct);
 
-    private static string? ResolveGraderName(IReadOnlyList<Assignment> assignments, DateTime createdAt)
+    private static Assignment? ResolveGraderAssignment(IReadOnlyList<Assignment> assignments, DateTime createdAt)
     {
         if (assignments.Count == 0)
             return null;
 
         var active = assignments.LastOrDefault(a => a.AssignedDate <= createdAt);
-        return (active ?? assignments[0]).Staff?.FullName;
+        return active ?? assignments[0];
     }
+
+    private static string? ResolveGraderName(IReadOnlyList<Assignment> assignments, DateTime createdAt)
+        => ResolveGraderAssignment(assignments, createdAt)?.Staff?.FullName;
 
     private static string BuildRubric(IEnumerable<SubmissionParsedAnswer> answers, IReadOnlyList<QuestionCriteria> criteria)
     {

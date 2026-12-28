@@ -260,16 +260,16 @@ public sealed class ApplicationService : IApplicationService
             // Start of the regrade cycle; grading drafts created before this point stay out of it.
             application.ApprovedAt = application.UpdatedDay;
 
-            // The paper is reopened for a re-grade: no result is official any more, every grading
-            // history becomes a draft re-grade result, and the submission goes into the re-grade state.
+            // The paper is reopened for a re-grade: the submission goes into the re-grade state and
+            // the paper's official result becomes a re-grade result. Grading histories keep their
+            // status; the old official result is demoted to DRAFT only when the re-grade result is
+            // finalized.
             foreach (var history in application.StudentSubmission.SubmissionGradingHistories)
             {
                 // Only the paper's official result becomes a re-grade result. A draft that was never
                 // official keeps the type it was created with (AI / Lecturer).
                 if (history.Status == SubmissionGradingHistoryStatus.OFFICIAL)
                     history.EvaluationType = EvaluationType.ReGrade;
-
-                history.Status = SubmissionGradingHistoryStatus.DRAFT;
             }
 
             application.StudentSubmission.Status = SubmissionStatus.ReGrade;

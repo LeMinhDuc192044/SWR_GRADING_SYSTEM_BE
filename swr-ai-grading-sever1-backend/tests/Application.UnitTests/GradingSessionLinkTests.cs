@@ -105,6 +105,18 @@ public class GradingSessionLinkTests
         Deadline = FutureDeadline
     };
 
+    private static Domain.Entities.Application CreateApplication(
+        Guid studentId, Guid submissionId, ApplicationStatus status) => new()
+    {
+        Id = Guid.NewGuid(),
+        reason = "Appeal",
+        Status = status,
+        CreatedDay = DateTime.UtcNow,
+        UpdatedDay = DateTime.UtcNow,
+        StudentId = studentId,
+        SubmissionId = submissionId
+    };
+
     [Fact]
     public async Task CreateAsync_LinksEverySubmissionOfTheExaminationSessionAndSavesBothStatuses()
     {
@@ -343,6 +355,64 @@ public class GradingSessionLinkTests
         Assert.False(await db.GradingSessions.AnyAsync(s => s.GradingSessionId == gradingSessionId));
         Assert.False(await db.GradingSessionStudentSubmissions
             .AnyAsync(link => link.GradingSessionId == gradingSessionId));
+    }
+
+    [Fact]
+    public async Task CreateAsync_ReGradeSessionLinksOnlySubmissionsWithApprovedApplication()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var exam = SeedExam(db);
+
+        var student = new Student
+        {
+            Id = Guid.NewGuid(),
+            StudentCode = "SE190006",
+            FullName = "Hoang Van F",
+            Email = "se190006@fpt.edu.vn",
+            Major = "SE",
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow
+        };
+        db.Students.Add(student);
+
+        var submissions = new[]
+        {
+            CreateSubmission(student.Id, exam.ExaminationSessionId),
+            CreateSubmission(student.Id, exam.ExaminationSessionId),
+            CreateSubmission(student.Id, exam.ExaminationSessionId)
+        };
+        db.StudentSubmissions.AddRange(submissions);
+
+        // Only the first paper has an approved appeal; the other two appeals are not approved.
+        db.Applications.AddRange(
+            CreateApplication(student.Id, submissions[0].SubmissionId, ApplicationStatus.APPROVED),
+            CreateApplication(student.Id, submissions[1].SubmissionId, ApplicationStatus.PENDING),
+            CreateApplication(student.Id, submissions[2].SubmissionId, ApplicationStatus.REJECTED));
+        await db.SaveChangesAsync();
+
+        var service = new GradingSessionService(db, new TestDbUnitOfWork(db));
+
+        var result = await service.CreateAsync(
+            exam.ExaminationSessionId,
+            CreateRequest("Re-grade", GradingSessionType.ReGrade));
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(1, result.Data!.NumberSubmissions);
+
+        var links = await db.GradingSessionStudentSubmissions
+            .Where(link => link.GradingSessionId == result.Data.GradingSessionId)
+            .ToListAsync();
+        var link = Assert.Single(links);
+        Assert.Equal(submissions[0].SubmissionId, link.SubmissionId);
+        Assert.Equal(SubmissionStatus.ReGrade, link.SubmissionStatus);
+
+        var saved = await db.StudentSubmissions.ToListAsync();
+        Assert.Equal(SubmissionStatus.ReGrade,
+            saved.Single(s => s.SubmissionId == submissions[0].SubmissionId).Status);
+        Assert.Equal(SubmissionStatus.Submitted,
+            saved.Single(s => s.SubmissionId == submissions[1].SubmissionId).Status);
+        Assert.Equal(SubmissionStatus.Submitted,
+            saved.Single(s => s.SubmissionId == submissions[2].SubmissionId).Status);
     }
 
     [Fact]

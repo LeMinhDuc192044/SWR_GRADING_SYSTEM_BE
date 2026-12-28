@@ -16,10 +16,16 @@ public class SubmissionGradingController : ControllerBase
 
     public SubmissionGradingController(ISubmissionGradingService grading) => _grading = grading;
 
-    // Mọi monitor đã đăng nhập đều xem được toàn bộ lịch sử chấm của bài nộp.
+    // A monitor sees only the grading history of their own assignment. A manager, admin or
+    // examiner sees every grading history of the submission.
     [HttpGet]
     public async Task<IActionResult> GetHistories(Guid submissionId, CancellationToken ct)
-        => ToResponse(await _grading.GetHistoriesAsync(submissionId, ct));
+        => CurrentUserId is { } userId
+            ? ToResponse(await _grading.GetHistoriesAsync(submissionId, userId, CanViewAllHistories, ct))
+            : Unauthorized(ApiResponse.Failure(StatusCodes.Status401Unauthorized, "Không xác thực được danh tính người dùng.", "UNAUTHORIZED"));
+
+    private bool CanViewAllHistories
+        => User.IsInRole("Manager") || User.IsInRole("Admin") || User.IsInRole("Examiner");
 
     [HttpGet("official")]
     public async Task<IActionResult> GetOfficialHistories(Guid submissionId, CancellationToken ct)

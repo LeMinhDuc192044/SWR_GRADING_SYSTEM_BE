@@ -317,7 +317,7 @@ public class ApplicationServiceTests
     }
 
     [Fact]
-    public async Task UpdateStatusAsync_ApprovalDraftsAllHistoriesAsReGradeAndReopensGrading()
+    public async Task UpdateStatusAsync_ApprovalKeepsHistoriesAndReopensGrading()
     {
         var (db, student, _, submission, examiner) = await SeedAsync();
         var service = new ApplicationService(db);
@@ -350,14 +350,17 @@ public class ApplicationServiceTests
 
         Assert.True(approveResult.IsSuccess);
 
-        // No result is official any more: every grading history of the submission becomes a
-        // draft of the re-grade cycle.
-        Assert.Null(approveResult.Data!.OfficialScore);
+        // Approval does not change the status of the grading histories; the old official result is
+        // demoted only when the re-grade result is finalized.
+        Assert.Equal(6.5m, approveResult.Data!.OfficialScore);
         var histories = await db.SubmissionGradingHistories
             .Where(h => h.SubmissionId == submission.SubmissionId)
             .ToListAsync();
         Assert.NotEmpty(histories);
-        Assert.All(histories, h => Assert.Equal(SubmissionGradingHistoryStatus.DRAFT, h.Status));
+        Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL,
+            Assert.Single(histories, h => h.GradingRound == 1).Status);
+        Assert.Equal(SubmissionGradingHistoryStatus.DRAFT,
+            Assert.Single(histories, h => h.GradingRound == 0).Status);
 
         // Only the result that was official becomes a re-grade result.
         var regraded = Assert.Single(histories, h => h.GradingRound == 1);

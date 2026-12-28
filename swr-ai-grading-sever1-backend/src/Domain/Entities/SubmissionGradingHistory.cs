@@ -14,7 +14,7 @@ public class SubmissionGradingHistory
 
     [Required]
     [Column("evaluation_type")]
-    public EvaluationType EvaluationType { get; set; }   // e.g. AI, Lecturer
+    public EvaluationType EvaluationType { get; set; }
 
     [Required]
     [Column("grading_round")]
