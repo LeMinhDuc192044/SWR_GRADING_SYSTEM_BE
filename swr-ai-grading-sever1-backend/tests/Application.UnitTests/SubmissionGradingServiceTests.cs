@@ -267,20 +267,40 @@ public class SubmissionGradingServiceTests
     };
 
     [Fact]
-    public async Task GetHistoriesAsync_AnyMonitor_SeesAllHistoriesAndParsedAnswers()
+    public async Task GetHistoriesAsync_Manager_SeesAllHistoriesAndParsedAnswers()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
-        var (subId, _, _, _, _, _) = await SeedRound1FinalizedAsync(db);
+        var (subId, monitor1Id, _, _, _, _) = await SeedRound1FinalizedAsync(db);
         var service = CreateService(db);
 
-        var result = await service.GetHistoriesAsync(subId);
+        var result = await service.GetHistoriesAsync(subId, monitor1Id, viewAllHistories: true);
 
         Assert.True(result.IsSuccess);
         Assert.NotNull(result.Data);
-        Assert.Equal(2, result.Data.Histories.Count); // Không còn ẩn lịch sử của đợt trước
+        Assert.Equal(2, result.Data.Histories.Count);
         Assert.Contains(result.Data.Histories, h => h.GradingRound == 0);
         Assert.Contains(result.Data.Histories, h => h.GradingRound == 1);
         Assert.Equal(2, result.Data.ParsedAnswers.Count);
+    }
+
+    [Fact]
+    public async Task GetHistoriesAsync_Monitor_SeesOnlyOwnGradingHistories()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (subId, monitor1Id, monitor2Id, _, _, _) = await SeedRound1FinalizedAsync(db);
+        var service = CreateService(db);
+
+        // Both seeded histories were created while monitor 1 held the assignment.
+        var own = await service.GetHistoriesAsync(subId, monitor1Id, viewAllHistories: false);
+        Assert.True(own.IsSuccess);
+        Assert.Equal(2, own.Data!.Histories.Count);
+        Assert.Contains(own.Data.Histories, h => h.GradingRound == 0);
+        Assert.Contains(own.Data.Histories, h => h.GradingRound == 1);
+
+        // Monitor 2 has no history in the seeded cycle, so the list is empty.
+        var other = await service.GetHistoriesAsync(subId, monitor2Id, viewAllHistories: false);
+        Assert.True(other.IsSuccess);
+        Assert.Empty(other.Data!.Histories);
     }
 
     [Fact]
@@ -308,7 +328,7 @@ public class SubmissionGradingServiceTests
     public async Task Finalize_SubmissionOnReGrade_MovesOnToFinal()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
-        var (subId, _, monitor2Id, pa1Id, _, _) = await SeedRound1FinalizedAsync(db);
+        var (subId, _, monitor2Id, pa1Id, _, round1HistoryId) = await SeedRound1FinalizedAsync(db);
         var service = CreateService(db);
 
         // An approved appeal reopened the paper, so it sits on ReGrade before the second grading.
@@ -330,6 +350,11 @@ public class SubmissionGradingServiceTests
         var saved = await db.StudentSubmissions.AsNoTracking()
             .SingleAsync(s => s.SubmissionId == subId);
         Assert.Equal(SubmissionStatus.Final, saved.Status);
+
+        // The old OFFICIAL history keeps its status; finalizing the new result does not draft it.
+        var oldOfficial = await db.SubmissionGradingHistories.AsNoTracking()
+            .SingleAsync(h => h.HistoryId == round1HistoryId);
+        Assert.Equal(SubmissionGradingHistoryStatus.OFFICIAL, oldOfficial.Status);
     }
 
     [Fact]
@@ -385,8 +410,8 @@ public class SubmissionGradingServiceTests
         Assert.False(monitor1Attempt.IsSuccess);
         Assert.Equal("ALREADY_FINALIZED", monitor1Attempt.ErrorCode);
 
-        // GetHistoriesAsync không còn giới hạn: thấy toàn bộ lịch sử chấm (Rounds 1-3).
-        var overview = await service.GetHistoriesAsync(subId);
+        // Manager view sees every grading history (Rounds 1-3).
+        var overview = await service.GetHistoriesAsync(subId, monitor1Id, viewAllHistories: true);
         Assert.True(overview.IsSuccess);
         Assert.Equal(4, overview.Data!.Histories.Count);
         Assert.Contains(overview.Data.Histories, h => h.GradingRound == 1);
@@ -437,7 +462,7 @@ public class SubmissionGradingServiceTests
     public async Task ReopenedAssignment_RegradeDraftStaysInCycleAfterAppealMovesToInProgress()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
-        var (subId, monitor1Id, _, pa1Id, pa2Id, _) = await SeedRound1FinalizedAsync(db);
+        var (subId, monitor1Id, _, pa1Id, pa2Id, round1HistoryId) = await SeedRound1FinalizedAsync(db);
         var service = CreateService(db);
 
         // Appeal approved a minute ago; approval reopened monitor 1's assignment in the normal session.
@@ -474,7 +499,7 @@ public class SubmissionGradingServiceTests
         appeal.UpdatedDay = DateTime.UtcNow.AddMinutes(5);
         await db.SaveChangesAsync();
 
-        var overview = await service.GetHistoriesAsync(subId);
+        var overview = await service.GetHistoriesAsync(subId, monitor1Id, viewAllHistories: true);
         Assert.True(overview.IsSuccess);
         Assert.Contains(overview.Data!.Histories, h => h.HistoryId == draft.Data!.HistoryId);
 
@@ -482,13 +507,15 @@ public class SubmissionGradingServiceTests
         Assert.True(finalized.IsSuccess);
         Assert.Equal(8m, finalized.Data!.TotalScore);
 
-        // Persisted side effects: the regrade is the only official grade, the appeal is completed
-        // and the reopened assignment is graded again.
+        // Persisted side effects: the regrade result is official, the old official result keeps its
+        // OFFICIAL status, the appeal is completed and the reopened assignment is graded again.
         var officials = await db.SubmissionGradingHistories.AsNoTracking()
             .Where(h => h.SubmissionId == subId && h.Status == SubmissionGradingHistoryStatus.OFFICIAL)
+            .Select(h => h.HistoryId)
             .ToListAsync();
-        Assert.Single(officials);
-        Assert.Equal(draft.Data.HistoryId, officials[0].HistoryId);
+        Assert.Equal(2, officials.Count);
+        Assert.Contains(draft.Data.HistoryId, officials);
+        Assert.Contains(round1HistoryId, officials);
         Assert.Equal(ApplicationStatus.COMPLETED,
             (await db.Applications.AsNoTracking().SingleAsync(a => a.Id == appeal.Id)).Status);
         Assert.Equal(AssignmentStatus.COMPLETED,

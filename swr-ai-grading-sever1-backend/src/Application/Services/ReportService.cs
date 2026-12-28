@@ -988,9 +988,10 @@ public sealed class ReportService : IReportService
         var submissions = await query.ToListAsync(ct);
 
         var items = submissions
-            .Select(MapOfficialSubmission)
+            .SelectMany(MapOfficialSubmissions)
             .OrderBy(item => item.StudentCode)
             .ThenBy(item => item.ExaminationCode)
+            .ThenBy(item => item.GradedAt)
             .ToList();
 
         var paged = new PagedResult<OfficialSubmissionListItemDto>
@@ -1004,14 +1005,15 @@ public sealed class ReportService : IReportService
         return Result<PagedResult<OfficialSubmissionListItemDto>>.Success(paged);
     }
 
-    private static OfficialSubmissionListItemDto MapOfficialSubmission(StudentSubmission submission)
+    // Every OFFICIAL grading history of the submission is returned, whatever its evaluation type
+    // (AI, Lecturer or ReGrade), so one submission can produce more than one row.
+    private static IEnumerable<OfficialSubmissionListItemDto> MapOfficialSubmissions(StudentSubmission submission)
     {
-        var officialHistory = submission.SubmissionGradingHistories
+        var officialHistories = submission.SubmissionGradingHistories
             .Where(h => h.Status == SubmissionGradingHistoryStatus.OFFICIAL)
-            .OrderByDescending(h => h.EvaluationType == EvaluationType.Lecturer)
-            .ThenByDescending(h => h.GradingRound)
+            .OrderByDescending(h => h.GradingRound)
             .ThenByDescending(h => h.CreatedAt)
-            .First();
+            .ToList();
 
         var assignment = submission.Assignments
             .OrderByDescending(a => a.Status == AssignmentStatus.COMPLETED)
@@ -1020,40 +1022,43 @@ public sealed class ReportService : IReportService
 
         var session = submission.ExaminationSession;
 
-        return new OfficialSubmissionListItemDto
+        foreach (var officialHistory in officialHistories)
         {
-            SubmissionId = submission.SubmissionId,
-            StudentId = submission.StudentId,
-            StudentCode = submission.Student?.StudentCode ?? string.Empty,
-            StudentName = submission.Student?.FullName ?? string.Empty,
-            ExaminationName = session?.Examination?.Name ?? string.Empty,
-            ExaminationCode = session?.ExaminationCode ?? string.Empty,
-            PaperSetCode = session?.PaperSet?.PaperSetCode ?? string.Empty,
-            SemesterName = session?.Semester?.Name ?? string.Empty,
-            SemesterCode = session?.Semester?.SemesterCode ?? string.Empty,
-            OfficialScore = officialHistory.TotalScore ?? officialHistory.Details.Sum(d => d.Score),
-            GradedBy = !string.IsNullOrWhiteSpace(assignment?.Staff?.FullName)
-                ? assignment.Staff.FullName
-                : officialHistory.EvaluationType == EvaluationType.AI
-                    ? "AI"
-                    : "Giảng viên",
-            GradedById = assignment?.StaffId,
-            HistoryId = officialHistory.HistoryId,
-            GradedAt = officialHistory.CreatedAt,
-            Details = officialHistory.Details
-                .OrderBy(d => d.ParsedAnswer.Question.Title)
-                .Select(d => new OfficialSubmissionDetailDto
-                {
-                    DetailId = d.DetailId,
-                    ParsedAnswerId = d.ParsedAnswerId,
-                    QuestionId = d.ParsedAnswer.QuestionId,
-                    QuestionTitle = d.ParsedAnswer.Question.Title,
-                    MaxScore = d.ParsedAnswer.Question.Point,
-                    Score = d.Score,
-                    Comment = d.Comment
-                })
-                .ToList()
-        };
+            yield return new OfficialSubmissionListItemDto
+            {
+                SubmissionId = submission.SubmissionId,
+                StudentId = submission.StudentId,
+                StudentCode = submission.Student?.StudentCode ?? string.Empty,
+                StudentName = submission.Student?.FullName ?? string.Empty,
+                ExaminationName = session?.Examination?.Name ?? string.Empty,
+                ExaminationCode = session?.ExaminationCode ?? string.Empty,
+                PaperSetCode = session?.PaperSet?.PaperSetCode ?? string.Empty,
+                SemesterName = session?.Semester?.Name ?? string.Empty,
+                SemesterCode = session?.Semester?.SemesterCode ?? string.Empty,
+                OfficialScore = officialHistory.TotalScore ?? officialHistory.Details.Sum(d => d.Score),
+                GradedBy = !string.IsNullOrWhiteSpace(assignment?.Staff?.FullName)
+                    ? assignment.Staff.FullName
+                    : officialHistory.EvaluationType == EvaluationType.AI
+                        ? "AI"
+                        : "Giảng viên",
+                GradedById = assignment?.StaffId,
+                HistoryId = officialHistory.HistoryId,
+                GradedAt = officialHistory.CreatedAt,
+                Details = officialHistory.Details
+                    .OrderBy(d => d.ParsedAnswer.Question.Title)
+                    .Select(d => new OfficialSubmissionDetailDto
+                    {
+                        DetailId = d.DetailId,
+                        ParsedAnswerId = d.ParsedAnswerId,
+                        QuestionId = d.ParsedAnswer.QuestionId,
+                        QuestionTitle = d.ParsedAnswer.Question.Title,
+                        MaxScore = d.ParsedAnswer.Question.Point,
+                        Score = d.Score,
+                        Comment = d.Comment
+                    })
+                    .ToList()
+            };
+        }
     }
 
     private async Task<ReportFilterContextDto> ResolveFilterContextAsync(

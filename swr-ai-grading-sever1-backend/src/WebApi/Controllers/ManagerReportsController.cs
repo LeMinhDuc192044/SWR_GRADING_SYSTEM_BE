@@ -66,8 +66,8 @@ public sealed class ManagerReportsController : ControllerBase
     /// </summary>
     /// <summary>
     /// GET /api/manager/reports/official-submissions
-    /// Danh sách bài nộp đã có điểm chính thức (SubmissionGradingHistoryStatus.OFFICIAL).
-    /// Mỗi dòng gồm: sinh viên, kỳ thi, bộ đề, học kỳ, điểm chính thức, người chấm và chi tiết điểm từng câu của lần chấm OFFICIAL.
+    /// Danh sách tất cả lịch sử chấm có trạng thái OFFICIAL (SubmissionGradingHistoryStatus.OFFICIAL), không phân biệt loại (AI, Lecturer, ReGrade).
+    /// Mỗi dòng là một lịch sử OFFICIAL, gồm: sinh viên, kỳ thi, bộ đề, học kỳ, điểm chính thức, người chấm và chi tiết điểm từng câu.
     /// Không bắt buộc tham số lọc; hỗ trợ phân trang (page, pageSize) và lọc theo Kỳ thi (examinationId) / Học kỳ (semesterId).
     /// </summary>
     [HttpGet("official-submissions")]
