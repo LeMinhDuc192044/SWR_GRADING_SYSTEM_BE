@@ -138,25 +138,25 @@ public class PaperSetServiceCurrentTests
     }
 
     [Theory]
-    [InlineData(ExaminationStatus.Draft)]
+    [InlineData(ExaminationStatus.Ongoing)]
     [InlineData(ExaminationStatus.Closed)]
     [InlineData(ExaminationStatus.Completed)]
     [InlineData(ExaminationStatus.Cancelled)]
-    public async Task CreateAsync_ExaminationNotOngoing_ReturnsNotOngoing(ExaminationStatus status)
+    public async Task CreateAsync_ExaminationNotDraft_ReturnsNotDraft(ExaminationStatus status)
     {
         var examinationId = SetupExamination(status);
 
         var result = await CreateService().CreateAsync(
             "Midterm", examinationId, Questions(point: 10m), [File("paper.docx")], Guid.NewGuid());
 
-        Assert.Equal("EXAMINATION_NOT_ONGOING", result.ErrorCode);
+        Assert.Equal("EXAMINATION_NOT_DRAFT", result.ErrorCode);
         VerifyNothingSaved();
     }
 
     [Fact]
-    public async Task CreateAsync_OngoingExamination_Succeeds()
+    public async Task CreateAsync_DraftExamination_Succeeds()
     {
-        var examinationId = SetupExamination(ExaminationStatus.Ongoing);
+        var examinationId = SetupExamination(ExaminationStatus.Draft);
         _repository.Setup(r => r.AddAsync(It.IsAny<PaperSet>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         _storage.Setup(s => s.UploadAsync(It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))

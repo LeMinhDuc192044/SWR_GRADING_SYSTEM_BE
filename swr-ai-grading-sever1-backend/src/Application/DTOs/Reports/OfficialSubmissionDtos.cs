@@ -1,3 +1,5 @@
+using Domain.Enums;
+
 namespace Application.DTOs.Reports;
 
 /// <summary>
@@ -25,6 +27,25 @@ public sealed class OfficialSubmissionListItemDto
 
     /// <summary>Chi tiết điểm chỉ của lịch sử chấm OFFICIAL.</summary>
     public IReadOnlyList<OfficialSubmissionDetailDto> Details { get; set; } = [];
+
+    /// <summary>Toàn bộ lịch sử chấm của bài nộp (mọi trạng thái), kèm trạng thái và người tạo.</summary>
+    public IReadOnlyList<OfficialSubmissionHistoryItemDto> Histories { get; set; } = [];
+}
+
+public sealed class OfficialSubmissionHistoryItemDto
+{
+    public Guid HistoryId { get; set; }
+    public EvaluationType EvaluationType { get; set; }
+    public string EvaluationTypeName => EvaluationType.ToString();
+    public int GradingRound { get; set; }
+    public decimal? TotalScore { get; set; }
+    public SubmissionGradingHistoryStatus Status { get; set; }
+    public string StatusName => Status.ToString();
+
+    /// <summary>Tên người tạo lịch sử chấm (monitor được giao khi tạo, hoặc AI).</summary>
+    public string CreatedBy { get; set; } = string.Empty;
+    public Guid? CreatedById { get; set; }
+    public DateTime CreatedAt { get; set; }
 }
 
 public sealed class OfficialSubmissionDetailDto

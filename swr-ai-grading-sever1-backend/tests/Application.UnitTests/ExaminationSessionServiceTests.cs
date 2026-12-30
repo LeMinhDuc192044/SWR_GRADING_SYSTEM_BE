@@ -803,6 +803,53 @@ public class ExaminationSessionServiceTests
     }
 
     [Fact]
+    public async Task CreateWithStudentExcelAsync_PaperSetAlreadyHasSession_ReturnsPaperSetHasSession()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var examinationId = await SeedExaminationAsync(db);
+        await SeedStudentsAsync(db, examinationId);
+        var paperSet = new PaperSet
+        {
+            PaperSetId = Guid.NewGuid(),
+            PaperSetCode = "PS000001",
+            Description = "SWR PE",
+            TotalQuestions = 1,
+            FileType = PaperSetFileType.Question,
+            Status = PaperSetStatus.Ready,
+            CreatedDate = DateTime.UtcNow,
+            UpdatedDate = DateTime.UtcNow
+        };
+        db.PaperSets.Add(paperSet);
+        db.ExaminationSessions.Add(new ExaminationSession
+        {
+            ExaminationSessionId = Guid.NewGuid(),
+            ExaminationCode = "ROOM_202",
+            StartDate = new DateOnly(2026, 11, 3),
+            StartTime = new TimeOnly(8, 0),
+            CreatedDay = DateTime.UtcNow,
+            UpdatedDay = DateTime.UtcNow,
+            Status = ExaminationSessionStatus.SETUP,
+            SemesterId = await db.Examinations
+                .Where(e => e.ExaminationId == examinationId)
+                .Select(e => e.SemesterId)
+                .SingleAsync(),
+            ExaminationId = examinationId,
+            PaperSetId = paperSet.PaperSetId
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, [new StudentCodeRow(2, "SE180001")]);
+        var request = SessionRequest(new DateOnly(2026, 11, 4), new TimeOnly(8, 0));
+        request.PaperSetId = paperSet.PaperSetId;
+
+        var result = await service.CreateWithStudentExcelAsync(examinationId, request, new MemoryStream());
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("PAPER_SET_HAS_SESSION", result.ErrorCode);
+        Assert.Equal(2, await db.ExaminationSessions.CountAsync());
+    }
+
+    [Fact]
     public async Task ImportStudentsFromExcelAsync_EmptyFile_ReturnsEmptyError()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

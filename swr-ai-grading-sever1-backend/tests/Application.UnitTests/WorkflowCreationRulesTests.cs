@@ -200,7 +200,7 @@ public class WorkflowCreationRulesTests
             .CreateAsync("Paper", examination.ExaminationId, questions, [RubricFile()], Guid.NewGuid());
 
         Assert.False(result.IsSuccess);
-        Assert.Equal("EXAMINATION_NOT_ONGOING", result.ErrorCode);
+        Assert.Equal("EXAMINATION_NOT_DRAFT", result.ErrorCode);
         paperSetRepository.Verify(
             r => r.AddAsync(It.IsAny<PaperSet>(), It.IsAny<CancellationToken>()), Times.Never);
     }

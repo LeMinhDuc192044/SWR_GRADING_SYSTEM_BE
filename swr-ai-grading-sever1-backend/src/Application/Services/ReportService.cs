@@ -1022,6 +1022,34 @@ public sealed class ReportService : IReportService
 
         var session = submission.ExaminationSession;
 
+        // The creator of each history is the monitor whose assignment was active when the history
+        // was created; AI histories show "AI" when no assignment is found.
+        var assignmentsByDate = submission.Assignments
+            .OrderBy(a => a.AssignedDate)
+            .ToList();
+
+        var allHistories = submission.SubmissionGradingHistories
+            .OrderBy(h => h.GradingRound)
+            .ThenBy(h => h.CreatedAt)
+            .Select(h =>
+            {
+                var creator = ResolveGraderAssignment(assignmentsByDate, h.CreatedAt);
+                return new OfficialSubmissionHistoryItemDto
+                {
+                    HistoryId = h.HistoryId,
+                    EvaluationType = h.EvaluationType,
+                    GradingRound = h.GradingRound,
+                    TotalScore = h.TotalScore ?? h.Details.Sum(d => d.Score),
+                    Status = h.Status,
+                    CreatedBy = !string.IsNullOrWhiteSpace(creator?.Staff?.FullName)
+                        ? creator.Staff.FullName
+                        : h.EvaluationType == EvaluationType.AI ? "AI" : "Giảng viên",
+                    CreatedById = creator?.StaffId,
+                    CreatedAt = h.CreatedAt
+                };
+            })
+            .ToList();
+
         foreach (var officialHistory in officialHistories)
         {
             yield return new OfficialSubmissionListItemDto
@@ -1056,9 +1084,19 @@ public sealed class ReportService : IReportService
                         Score = d.Score,
                         Comment = d.Comment
                     })
-                    .ToList()
+                    .ToList(),
+                Histories = allHistories
             };
         }
+    }
+
+    private static Assignment? ResolveGraderAssignment(IReadOnlyList<Assignment> assignments, DateTime createdAt)
+    {
+        if (assignments.Count == 0)
+            return null;
+
+        var active = assignments.LastOrDefault(a => a.AssignedDate <= createdAt);
+        return active ?? assignments[0];
     }
 
     private async Task<ReportFilterContextDto> ResolveFilterContextAsync(
