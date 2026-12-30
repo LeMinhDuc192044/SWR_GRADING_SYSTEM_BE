@@ -184,7 +184,7 @@ public sealed class PaperSetService : IPaperSetService
         var questionValidation = ValidateQuestions(questionResult.Data!.Questions);
         if (!questionValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(questionValidation.Error!, questionValidation.ErrorCode);
         var normalizedExaminationId = NormalizeOptionalId(examinationId);
-        var examinationValidation = await ValidateExaminationAsync(normalizedExaminationId, ct);
+        var examinationValidation = await ValidateExaminationAsync(normalizedExaminationId, ExaminationStatus.Draft, "EXAMINATION_NOT_DRAFT", ct);
         if (!examinationValidation.IsSuccess)
             return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
 
@@ -229,7 +229,7 @@ public sealed class PaperSetService : IPaperSetService
             if (!batchValidation.IsSuccess) return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(batchValidation.Error!, batchValidation.ErrorCode);
 
             var normalizedExaminationId = NormalizeOptionalId(material.ExaminationId);
-            var examinationValidation = await ValidateExaminationAsync(normalizedExaminationId, ct);
+            var examinationValidation = await ValidateExaminationAsync(normalizedExaminationId, ExaminationStatus.Draft, "EXAMINATION_NOT_DRAFT", ct);
             if (!examinationValidation.IsSuccess)
                 return Result<IReadOnlyList<PaperSetMetadataDTO>>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
 
@@ -603,7 +603,7 @@ public sealed class PaperSetService : IPaperSetService
         if (files.Count == 0) return Result<PaperSetMetadataDTO>.Failure("At least one file is required.", "FILES_REQUIRED");
 
         // Files are added only while the linked examination is ongoing.
-        var examinationValidation = await ValidateExaminationAsync(material.ExaminationId, ct);
+        var examinationValidation = await ValidateExaminationAsync(material.ExaminationId, ExaminationStatus.Ongoing, "EXAMINATION_NOT_ONGOING", ct);
         if (!examinationValidation.IsSuccess)
             return Result<PaperSetMetadataDTO>.Failure(examinationValidation.Error!, examinationValidation.ErrorCode);
 
@@ -842,7 +842,7 @@ public sealed class PaperSetService : IPaperSetService
             : Result.Failure($"The {file.FileType} file must be a Word document or Excel spreadsheet with a valid extension.", "INVALID_FILE_TYPE");
     }
 
-    private async Task<Result> ValidateExaminationAsync(Guid? examinationId, CancellationToken ct)
+    private async Task<Result> ValidateExaminationAsync(Guid? examinationId, ExaminationStatus requiredStatus, string errorCode, CancellationToken ct)
     {
         if (!examinationId.HasValue)
             return Result.Success();
@@ -851,11 +851,11 @@ public sealed class PaperSetService : IPaperSetService
         if (examination is null)
             return Result.Failure("Examination not found.", "EXAMINATION_NOT_FOUND");
 
-        // A paper set is uploaded only while the examination is ongoing.
-        return examination.Status != ExaminationStatus.Ongoing
+        // A new paper set is uploaded only while the examination is Draft. Files can be added only while it is Ongoing.
+        return examination.Status != requiredStatus
             ? Result.Failure(
-                $"Cannot upload a paper set for an examination that is {examination.Status}. The examination must be Ongoing.",
-                "EXAMINATION_NOT_ONGOING")
+                $"Cannot upload a paper set for an examination that is {examination.Status}. The examination must be {requiredStatus}.",
+                errorCode)
             : Result.Success();
     }
 

@@ -138,6 +138,13 @@
             Guid examinationId, CreateExaminationSessionRequest request, Stream excelStream,
             CancellationToken ct = default, PagedRequest? paging = null)
         {
+            // A paper set can be used by only one examination session.
+            var paperSetId = NormalizeGuid(request.PaperSetId);
+            if (paperSetId.HasValue && await _db.ExaminationSessions.AnyAsync(s => s.PaperSetId == paperSetId.Value, ct))
+                return Result<ExaminationSessionImportResultDTO>.Failure(
+                    "This paper set already has an examination session. Choose another paper set.",
+                    "PAPER_SET_HAS_SESSION");
+
             var resolved = await ResolveStudentCodesAsync(examinationId, excelStream, ct);
             if (!resolved.IsSuccess)
                 return Result<ExaminationSessionImportResultDTO>.Failure(resolved.Error!, resolved.ErrorCode);

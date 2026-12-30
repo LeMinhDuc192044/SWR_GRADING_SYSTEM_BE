@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-30
+- Reports: `GET /api/manager/reports/official-submissions` thêm `histories` vào mỗi dòng, liệt kê toàn bộ lịch sử chấm của bài nộp (mọi trạng thái) kèm `statusName`, `createdBy`, `createdById`; API vẫn chỉ trả bài nộp có ít nhất một lịch sử chấm `OFFICIAL`
+- ExaminationSessions: `POST /api/examinations/{examinationId}/sessions/import` từ chối khi paper set đã có examination session (mã lỗi `PAPER_SET_HAS_SESSION`)
+- PaperSets: `POST /api/paper-sets` và `POST /api/paper-sets/batch` chỉ cho phép upload khi kỳ thi có trạng thái `Draft` (mã lỗi `EXAMINATION_NOT_DRAFT`); `POST /api/paper-sets/{id}/files` vẫn yêu cầu kỳ thi `Ongoing` (mã lỗi `EXAMINATION_NOT_ONGOING`)
+
 ## 2026-12-28
 - Grading: `POST /api/submissions/{submissionId}/grading/{historyId}/finalize` không còn đổi các lịch sử `OFFICIAL` cũ sang `DRAFT`; chỉ lịch sử được chốt chuyển sang `OFFICIAL`
 - Reports: `GET /api/manager/reports/official-submissions` trả về tất cả lịch sử chấm có trạng thái `OFFICIAL`, không phân biệt `EvaluationType` (AI, Lecturer, ReGrade); mỗi dòng là một lịch sử OFFICIAL
