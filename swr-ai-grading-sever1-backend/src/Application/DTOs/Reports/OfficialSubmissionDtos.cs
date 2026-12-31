@@ -46,6 +46,9 @@ public sealed class OfficialSubmissionHistoryItemDto
     public string CreatedBy { get; set; } = string.Empty;
     public Guid? CreatedById { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>Chi tiết điểm từng câu của lịch sử chấm này.</summary>
+    public IReadOnlyList<OfficialSubmissionDetailDto> Details { get; set; } = [];
 }
 
 public sealed class OfficialSubmissionDetailDto

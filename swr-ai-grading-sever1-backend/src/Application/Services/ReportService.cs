@@ -1045,7 +1045,8 @@ public sealed class ReportService : IReportService
                         ? creator.Staff.FullName
                         : h.EvaluationType == EvaluationType.AI ? "AI" : "Giảng viên",
                     CreatedById = creator?.StaffId,
-                    CreatedAt = h.CreatedAt
+                    CreatedAt = h.CreatedAt,
+                    Details = MapDetails(h.Details)
                 };
             })
             .ToList();
@@ -1072,22 +1073,28 @@ public sealed class ReportService : IReportService
                 GradedById = assignment?.StaffId,
                 HistoryId = officialHistory.HistoryId,
                 GradedAt = officialHistory.CreatedAt,
-                Details = officialHistory.Details
-                    .OrderBy(d => d.ParsedAnswer.Question.Title)
-                    .Select(d => new OfficialSubmissionDetailDto
-                    {
-                        DetailId = d.DetailId,
-                        ParsedAnswerId = d.ParsedAnswerId,
-                        QuestionId = d.ParsedAnswer.QuestionId,
-                        QuestionTitle = d.ParsedAnswer.Question.Title,
-                        MaxScore = d.ParsedAnswer.Question.Point,
-                        Score = d.Score,
-                        Comment = d.Comment
-                    })
-                    .ToList(),
+                Details = MapDetails(officialHistory.Details),
                 Histories = allHistories
             };
         }
+    }
+
+    private static IReadOnlyList<OfficialSubmissionDetailDto> MapDetails(
+        IEnumerable<SubmissionItemDetail> details)
+    {
+        return details
+            .OrderBy(d => d.ParsedAnswer.Question.Title)
+            .Select(d => new OfficialSubmissionDetailDto
+            {
+                DetailId = d.DetailId,
+                ParsedAnswerId = d.ParsedAnswerId,
+                QuestionId = d.ParsedAnswer.QuestionId,
+                QuestionTitle = d.ParsedAnswer.Question.Title,
+                MaxScore = d.ParsedAnswer.Question.Point,
+                Score = d.Score,
+                Comment = d.Comment
+            })
+            .ToList();
     }
 
     private static Assignment? ResolveGraderAssignment(IReadOnlyList<Assignment> assignments, DateTime createdAt)
