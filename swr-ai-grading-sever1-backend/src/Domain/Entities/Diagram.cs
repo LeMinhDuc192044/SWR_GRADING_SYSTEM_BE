@@ -17,5 +17,13 @@ public class Diagram
     [Column("description")]
     public string? Description { get; set; }
 
+    // [Required]
+    // [Column("version")]
+    // public int Version { get; set; } = 1;
+
+    // [Required]
+    // [Column("is_current")]
+    // public bool IsCurrent { get; set; } = true;
+
     public ICollection<DiagramElement> Elements { get; set; } = [];
 }

@@ -349,6 +349,54 @@ public class SubmissionBatchUploadTests
     }
 
     [Fact]
+    public async Task UploadSubmissionsAsync_FileNameCodeDiffersFromDocxBody_ReturnsStudentCodeMismatch()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var docxBytes = CreateRealDocxBytes("Student Name: Nguyen Van B - Roll Number: SE180002\nAnswer 1...");
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SE180001.docx", docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, result.Data!.TotalUploaded);
+        Assert.Equal(0, result.Data.TotalSucceeded);
+        Assert.Equal("STUDENT_CODE_MISMATCH", result.Data.Submissions[0].ErrorCode);
+        Assert.Contains("SE180001", result.Data.Submissions[0].ErrorMessage);
+        Assert.Contains("SE180002", result.Data.Submissions[0].ErrorMessage);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UploadSubmissionsAsync_DocxNameDiffersFromStudentOfCode_ReturnsStudentNameMismatch()
+    {
+        using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());
+        var (sessionId, examinerId, questionId, _, _, _) = await SeedExamRoomAsync(db);
+        var (storage, gemini, _) = CreateMocks(questionId);
+
+        var docxBytes = CreateRealDocxBytes("Student Name: Tran Thi B - Roll Number: SE180001\nAnswer 1...");
+        var service = new SubmissionService(db, storage.Object, gemini.Object, new Mock<IImageUrlProvider>().Object);
+
+        var result = await service.UploadSubmissionsAsync(
+            [new InMemoryDocumentFile("SE180001.docx", docxBytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")],
+            examinerId,
+            sessionId);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, result.Data!.TotalUploaded);
+        Assert.Equal(0, result.Data.TotalSucceeded);
+        Assert.Equal("STUDENT_NAME_MISMATCH", result.Data.Submissions[0].ErrorCode);
+        Assert.Contains("Tran Thi B", result.Data.Submissions[0].ErrorMessage);
+        Assert.Contains("Nguyen Van A", result.Data.Submissions[0].ErrorMessage);
+        Assert.Empty(await db.StudentSubmissions.ToListAsync());
+    }
+
+    [Fact]
     public async Task UploadSubmissionsAsync_StudentOutsideSession_ReturnsStudentNotInSession()
     {
         using var db = TestDbContextFactory.Create(Guid.NewGuid().ToString());

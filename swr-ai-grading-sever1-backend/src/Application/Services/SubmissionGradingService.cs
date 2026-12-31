@@ -136,6 +136,7 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
             .Where(c => questionIds.Contains(c.QuestionId))
             .ToListAsync(ct);
         var rubric = BuildRubric(parsedAnswers, criteria);
+        var paperSetRule = await LoadPaperSetRuleAsync(submissionId, ct);
         // Only the criteria of the current failing rubric apply to new AI gradings.
         var failingCriteria = await _db.FailingCriteria.AsNoTracking()
             .Where(criterion => criterion.FailingRubric.IsCurrent)
@@ -197,6 +198,9 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         }
 
         ApplyFailingCriteria(aiResult, details, parsedAnswers, failingCriteria);
+        ApplyQuestionCountRules(
+            aiResult, details, parsedAnswers, failingCriteria,
+            paperSetRule.TotalQuestions, paperSetRule.QuestionIds);
 
         var total = details.Sum(d => d.Score);
         if (total > MaxTotalScore)
@@ -1254,6 +1258,199 @@ public sealed class SubmissionGradingService : ISubmissionGradingService
         aiResult.OverallComment = string.IsNullOrWhiteSpace(existing)
             ? string.Join("\n", feedbackLines)
             : $"{existing}\n{string.Join("\n", feedbackLines)}";
+    }
+
+    // The submission must not have a question more than once, nor more questions than the paper set
+    // states. A question that breaks this rule receives 0 points (only that question). When the current
+    // failing rubric has a rule about this, its criterion takes priority: it is marked matched and its
+    // code is written under the question that breaks the rule.
+    private static void ApplyQuestionCountRules(
+        GradingResultDto aiResult,
+        List<SubmissionItemDetail> details,
+        IReadOnlyList<SubmissionParsedAnswer> parsedAnswers,
+        IReadOnlyList<FailingCriteria> failingCriteria,
+        int? totalQuestions,
+        HashSet<Guid> paperSetQuestionIds)
+    {
+        var questionById = parsedAnswers
+            .GroupBy(a => a.QuestionId)
+            .ToDictionary(g => g.Key, g => g.First().Question);
+
+        var duplicateQuestions = parsedAnswers
+            .GroupBy(a => a.QuestionId)
+            .Where(g => g.Count() > 1)
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        var distinctIds = questionById.Keys.ToList();
+        var extraQuestionIds = new List<Guid>();
+        if (totalQuestions.HasValue && totalQuestions.Value > 0 && distinctIds.Count > totalQuestions.Value)
+        {
+            var inPaper = distinctIds.Where(paperSetQuestionIds.Contains)
+                .OrderBy(id => questionById[id].Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var notInPaper = distinctIds.Where(id => !paperSetQuestionIds.Contains(id))
+                .OrderBy(id => questionById[id].Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var keepInPaper = Math.Max(0, totalQuestions.Value - notInPaper.Count);
+            extraQuestionIds = inPaper.Skip(keepInPaper).Concat(notInPaper).ToList();
+        }
+
+        if (duplicateQuestions.Count == 0 && extraQuestionIds.Count == 0)
+            return;
+
+        var results = aiResult.FailingCriteriaResults.ToList();
+        var overallLines = new List<string>();
+
+        foreach (var (questionId, count) in duplicateQuestions)
+        {
+            var criterion = FindQuestionCountCriterion(failingCriteria, duplicate: true);
+            var line = BuildQuestionCountLine(criterion,
+                $"Duplicate question: submitted {count} times. This question receives 0 points.");
+            ZeroQuestionDetails(details, parsedAnswers, questionId, line, replaceDuplicateComment: true);
+            MarkCriterionMatched(results, criterion, line);
+            overallLines.Add(line);
+        }
+
+        foreach (var questionId in extraQuestionIds)
+        {
+            var criterion = FindQuestionCountCriterion(failingCriteria, duplicate: false);
+            var line = BuildQuestionCountLine(criterion,
+                $"More questions than the paper set total questions ({totalQuestions}). This extra question receives 0 points.");
+            ZeroQuestionDetails(details, parsedAnswers, questionId, line, replaceDuplicateComment: false);
+            MarkCriterionMatched(results, criterion, line);
+            overallLines.Add(line);
+        }
+
+        aiResult.FailingCriteriaResults = results;
+        if (overallLines.Count > 0)
+        {
+            var extraFeedback = string.Join("\n", overallLines.Distinct());
+            var existing = aiResult.OverallComment?.Trim();
+            aiResult.OverallComment = string.IsNullOrWhiteSpace(existing)
+                ? extraFeedback
+                : $"{existing}\n{extraFeedback}";
+        }
+    }
+
+    private static FailingCriteria? FindQuestionCountCriterion(
+        IReadOnlyList<FailingCriteria> criteria, bool duplicate)
+    {
+        string[] duplicateKeywords =
+        [
+            "duplicate", "repeated", "twice", "trùng", "lặp", "2 lần", "hai lần"
+        ];
+        string[] extraKeywords =
+        [
+            "extra question", "more question", "additional question", "total question",
+            "question count", "exceed", "thừa", "nhiều câu", "số câu", "vượt quá số câu"
+        ];
+        var keywords = duplicate ? duplicateKeywords : extraKeywords;
+
+        return criteria.FirstOrDefault(criterion =>
+        {
+            var text = $"{criterion.Area} {criterion.FailingDescription} {criterion.Consequence}".ToLowerInvariant();
+            return keywords.Any(keyword => text.Contains(keyword, StringComparison.Ordinal));
+        });
+    }
+
+    private static string BuildQuestionCountLine(FailingCriteria? criterion, string fallback)
+    {
+        if (criterion is null)
+            return fallback;
+
+        var code = string.IsNullOrWhiteSpace(criterion.Code) ? "RULE" : criterion.Code.Trim();
+        var line = $"{code} ({criterion.Area}): {fallback}";
+        if (!string.IsNullOrWhiteSpace(criterion.Consequence))
+            line += $" {criterion.Consequence.Trim()}";
+        return line;
+    }
+
+    private static void ZeroQuestionDetails(
+        List<SubmissionItemDetail> details,
+        IReadOnlyList<SubmissionParsedAnswer> parsedAnswers,
+        Guid questionId,
+        string line,
+        bool replaceDuplicateComment)
+    {
+        var parsedAnswerIds = parsedAnswers
+            .Where(answer => answer.QuestionId == questionId)
+            .Select(answer => answer.ParsedAnswerId)
+            .ToHashSet();
+
+        foreach (var detail in details.Where(d => parsedAnswerIds.Contains(d.ParsedAnswerId)))
+        {
+            detail.Score = 0m;
+            var existing = detail.Comment?.Trim();
+            if (string.IsNullOrWhiteSpace(existing) ||
+                (replaceDuplicateComment &&
+                 existing.StartsWith("Duplicate answer for this question", StringComparison.OrdinalIgnoreCase)))
+            {
+                detail.Comment = line;
+            }
+            else if (!existing.Contains(line, StringComparison.Ordinal))
+            {
+                detail.Comment = $"{existing}\n{line}";
+            }
+        }
+    }
+
+    private static void MarkCriterionMatched(
+        List<FailingCriteriaResultDto> results,
+        FailingCriteria? criterion,
+        string line)
+    {
+        if (criterion is null || string.IsNullOrWhiteSpace(criterion.Code))
+            return;
+
+        var code = criterion.Code.Trim();
+        var existing = results.FirstOrDefault(result =>
+            string.Equals(result.Code?.Trim(), code, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            results.Add(new FailingCriteriaResultDto
+            {
+                Code = code,
+                Area = criterion.Area ?? string.Empty,
+                Matched = true,
+                Comment = line
+            });
+            return;
+        }
+
+        existing.Matched = true;
+        if (string.IsNullOrWhiteSpace(existing.Comment))
+            existing.Comment = line;
+    }
+
+    private async Task<(int? TotalQuestions, HashSet<Guid> QuestionIds)> LoadPaperSetRuleAsync(
+        Guid submissionId, CancellationToken ct)
+    {
+        var sessionId = await _db.StudentSubmissions.AsNoTracking()
+            .Where(submission => submission.SubmissionId == submissionId)
+            .Select(submission => submission.ExaminationSessionId)
+            .FirstOrDefaultAsync(ct);
+        if (sessionId is null)
+            return (null, []);
+
+        var paperSetId = await _db.ExaminationSessions.AsNoTracking()
+            .Where(session => session.ExaminationSessionId == sessionId.Value)
+            .Select(session => session.PaperSetId)
+            .FirstOrDefaultAsync(ct);
+        if (paperSetId is null)
+            return (null, []);
+
+        var paperSet = await _db.PaperSets.AsNoTracking()
+            .Where(item => item.PaperSetId == paperSetId.Value)
+            .Select(item => new
+            {
+                item.TotalQuestions,
+                QuestionIds = item.Questions.Select(question => question.QuestionId).ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+        if (paperSet is null)
+            return (null, []);
+
+        return (paperSet.TotalQuestions, paperSet.QuestionIds.ToHashSet());
     }
 
     private static bool IsWholeExamZeroConsequence(string? consequence)
