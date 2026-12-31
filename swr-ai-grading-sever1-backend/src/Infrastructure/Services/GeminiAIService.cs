@@ -259,6 +259,7 @@ public sealed class GeminiAIService : IGeminiAIService
         var prompt = $$"""
             Trích xuất câu trả lời của sinh viên cho từng câu hỏi từ bài làm bên dưới.
             Thứ tự câu trả lời trong bài làm không quan trọng: sinh viên có thể làm câu 3 trước rồi làm câu 1 sau. Nhận diện câu trả lời theo số hiệu hoặc tiêu đề của câu hỏi, KHÔNG theo vị trí xuất hiện.
+            Chấp nhận mọi cách ghi số hiệu câu, ví dụ: "Câu 1", "Câu hỏi 1", "Question 1", "Q1", "Q.1", "Q 1", "C1" hoặc tiêu đề của câu hỏi. Các cách ghi này đều chỉ câu 1.
             Chỉ sử dụng nội dung có trong bài làm, không tự suy luận hoặc bổ sung câu trả lời.
             Trả về đúng một mục cho mỗi question_id được cung cấp; nếu không tìm thấy câu trả lời, extracted_text phải là chuỗi rỗng.
             Với mỗi câu trả lời có sử dụng hình ảnh trong bài làm, thêm image_indexes là danh sách chỉ số hình ảnh bắt đầu từ 1 theo marker [HÌNH ÁNH / SƠ ĐỒ #N]. Nếu không dùng hình ảnh, trả về danh sách rỗng.

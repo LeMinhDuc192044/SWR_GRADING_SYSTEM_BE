@@ -1,7 +1,12 @@
 # Changelog
 
+## 2026-12-31
+- Submissions: `POST /api/submissions/upload` từ chối file khi mã sinh viên trong tên file/thư mục khác mã sinh viên trong nội dung bài làm (mã lỗi `STUDENT_CODE_MISMATCH`), ví dụ tên file `SE192044` nhưng trong bài ghi `SE191144`
+- Submissions: `POST /api/submissions/upload` khi trích xuất câu trả lời chấp nhận thêm cách ghi `Q1`, `Q.1`, `Q 1`, `Question 1`, `Câu hỏi 1`, `C1` (trước đây chỉ nhận `Câu 1`, `Question 1`, `Q1`)
+
 ## 2026-12-30
-- Reports: `GET /api/manager/reports/official-submissions` thêm `histories` vào mỗi dòng, liệt kê toàn bộ lịch sử chấm của bài nộp (mọi trạng thái) kèm `statusName`, `createdBy`, `createdById`; API vẫn chỉ trả bài nộp có ít nhất một lịch sử chấm `OFFICIAL`
+- AI grading: kiểm tra bài nộp có câu hỏi trùng lặp hoặc nhiều câu hơn `total_questions` của paper set; câu vi phạm chỉ nhận 0 điểm (không phạt cả bài). Nếu failing rubric hiện hành có tiêu chí về lỗi này thì tiêu chí đó được ưu tiên, được đánh dấu `matched` và mã tiêu chí được ghi vào comment của câu vi phạm
+- Reports: `GET /api/manager/reports/official-submissions` thêm `histories` vào mỗi dòng, liệt kê toàn bộ lịch sử chấm của bài nộp (mọi trạng thái) kèm `statusName`, `createdBy`, `createdById` và `details` (chi tiết điểm từng câu: `detailId`, `parsedAnswerId`, `questionId`, `questionTitle`, `maxScore`, `score`, `comment`); API vẫn chỉ trả bài nộp có ít nhất một lịch sử chấm `OFFICIAL`
 - ExaminationSessions: `POST /api/examinations/{examinationId}/sessions/import` từ chối khi paper set đã có examination session (mã lỗi `PAPER_SET_HAS_SESSION`)
 - PaperSets: `POST /api/paper-sets` và `POST /api/paper-sets/batch` chỉ cho phép upload khi kỳ thi có trạng thái `Draft` (mã lỗi `EXAMINATION_NOT_DRAFT`); `POST /api/paper-sets/{id}/files` vẫn yêu cầu kỳ thi `Ongoing` (mã lỗi `EXAMINATION_NOT_ONGOING`)
 

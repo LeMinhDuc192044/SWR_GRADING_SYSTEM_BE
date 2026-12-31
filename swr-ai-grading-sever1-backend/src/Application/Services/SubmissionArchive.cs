@@ -505,7 +505,7 @@ internal static class SubmissionArchive
 
     internal static string GetQuestionKey(string name)
     {
-        var match = Regex.Match(name, @"^\s*(?:Q|Question|Câu)\s*0*(\d+)", RegexOptions.IgnoreCase);
+        var match = Regex.Match(name, @"^\s*(?:Q|Question|C[âa]u(?:\s*h[ỏo]i)?)\.?\s*0*(\d+)", RegexOptions.IgnoreCase);
         return match.Success && int.TryParse(match.Groups[1].Value, out var questionNumber)
             ? $"Q{questionNumber.ToString(CultureInfo.InvariantCulture)}"
             : name.Trim();

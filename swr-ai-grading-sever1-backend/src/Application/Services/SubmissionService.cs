@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using Application.Common;
 using Application.Common.Interfaces;
@@ -502,7 +503,32 @@ public sealed class SubmissionService : ISubmissionService
                 return summary;
             }
 
+            // The student code in the file/folder name must be the same as the code inside the document.
+            var codeMismatch = FindStudentCodeMismatch(package.StudentHints, content);
+            if (codeMismatch is not null)
+            {
+                summary.IsSuccess = false;
+                summary.ErrorCode = "STUDENT_CODE_MISMATCH";
+                summary.StudentCode = codeMismatch.Value.NameCode;
+                summary.ErrorMessage =
+                    $"Student code {codeMismatch.Value.NameCode} in the file name does not match student code {codeMismatch.Value.DocumentCode} inside the submission.";
+                return summary;
+            }
+
             var student = ResolveStudent(package.StudentHints, content, students, package.DisplayFileName);
+
+            // The full name in the document must match the student found by the code.
+            var documentName = FindStudentNameMismatch(content, student);
+            if (documentName is not null)
+            {
+                summary.IsSuccess = false;
+                summary.ErrorCode = "STUDENT_NAME_MISMATCH";
+                summary.StudentCode = student.StudentCode;
+                summary.ErrorMessage =
+                    $"Student name '{documentName}' in the submission does not match student code {student.StudentCode} ({student.FullName}).";
+                return summary;
+            }
+
 
             var existing = await _db.StudentSubmissions
                 .Where(s => s.StudentId == student.Id && s.ExaminationSessionId == sessionId)
@@ -944,6 +970,99 @@ public sealed class SubmissionService : ISubmissionService
             .ToListAsync(ct);
 
         return existingCodes.FirstOrDefault(code => !rosterCodes.Contains(code.ToUpperInvariant()));
+    }
+
+    private static readonly Regex StudentNameLabel = new(
+        @"(?:H[Oo]\.?\s*v[àa]\s*t[êe]n|H[Oo]\s*t[êe]n|H[Oo]\s*v[àa]\s*T[êe]n|Full\s*name|Student(?:'s)?\s*name|T[êe]n\s*sinh\s*vi[êe]n|Sinh\s*vi[êe]n|Name)\s*[:：\-–]\s*([^\r\n]+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Returns the name in the document when it exists and does not match the student's full name.
+    private static string? FindStudentNameMismatch(SubmissionArchive.Content content, Student student)
+    {
+        if (string.IsNullOrWhiteSpace(student.FullName))
+            return null;
+
+        var docxPlainText = SubmissionArchive.TryExtractDocxPlainText(content.WordDocument);
+        if (string.IsNullOrWhiteSpace(docxPlainText))
+            return null;
+
+        var match = StudentNameLabel.Match(docxPlainText);
+        if (!match.Success)
+        {
+            // No name label: accept when the student's name appears in the document.
+            return null;
+        }
+
+        var rawName = match.Groups[1].Value;
+
+        // Stop the name at a separator, a tab, or the student code.
+        var cutIndex = rawName.Length;
+        foreach (var separator in new[] { " -", " –", " |", "\t" })
+        {
+            var index = rawName.IndexOf(separator, StringComparison.Ordinal);
+            if (index >= 0 && index < cutIndex)
+                cutIndex = index;
+        }
+
+        var codeMatch = Regex.Match(rawName, @"[A-Za-z]{2}\d{5,8}");
+        if (codeMatch.Success && codeMatch.Index < cutIndex)
+            cutIndex = codeMatch.Index;
+
+        var name = rawName[..cutIndex].Trim().Trim('-', '–', '|', ':', '.', ',', ';');
+        if (string.IsNullOrWhiteSpace(name))
+            return null;
+
+        return NormalizeName(name) == NormalizeName(student.FullName) ? null : name;
+    }
+
+    private static string NormalizeName(string value)
+    {
+        var decomposed = value.Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        foreach (var character in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.NonSpacingMark)
+                continue;
+            var lower = char.ToLowerInvariant(character);
+            builder.Append(lower is 'đ' or 'Đ' ? 'd' : lower);
+        }
+
+        var text = Regex.Replace(builder.ToString(), @"[^a-z0-9]+", " ");
+        return text.Trim();
+    }
+
+    // Returns the code in the file name and the different code inside the document, or null when
+    // they are the same (or when one of them is missing).
+    private static (string NameCode, string DocumentCode)? FindStudentCodeMismatch(
+        IReadOnlyList<string> hints,
+        SubmissionArchive.Content content)
+    {
+        string? nameCode = null;
+        foreach (var hint in hints)
+        {
+            if (StudentCodeParser.TryExtract(hint, out var code))
+            {
+                nameCode = StudentCodeParser.Normalize(code);
+                break;
+            }
+        }
+
+        if (nameCode is null)
+            return null;
+
+        var docxPlainText = SubmissionArchive.TryExtractDocxPlainText(content.WordDocument);
+        if (string.IsNullOrWhiteSpace(docxPlainText))
+            return null;
+
+        var documentCodes = Regex.Matches(docxPlainText, @"[A-Za-z]{2}\d{5,8}", RegexOptions.IgnoreCase)
+            .Select(match => match.Value.ToUpperInvariant())
+            .Distinct()
+            .ToList();
+
+        if (documentCodes.Count == 0 || documentCodes.Contains(nameCode, StringComparer.OrdinalIgnoreCase))
+            return null;
+
+        return (nameCode, documentCodes[0]);
     }
 
     private static Student ResolveStudent(
